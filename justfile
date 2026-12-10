@@ -3,12 +3,12 @@
 default:
     @just --list
 
-# Start the whole stack: daemon on :7777 and the board dev server on :5173
+# Start the whole stack: daemon on :7778 (so an installed Spots can keep :7777) and the board dev server on :5173
 up: web-deps
     #!/usr/bin/env bash
     set -euo pipefail
     trap 'kill 0' EXIT
-    SPOTS_HOME=.dev SPOTS_TOKEN=dev-token cargo run -- serve &
+    SPOTS_HOME=.dev SPOTS_TOKEN=dev-token cargo run -- serve --port 7778 &
     npm --prefix web run dev -- --strictPort &
     echo "board: http://localhost:5173/auth?token=dev-token"
     wait
@@ -20,7 +20,7 @@ seed:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo build -q
-    export SPOTS_URL=http://127.0.0.1:7777 SPOTS_TOKEN=dev-token SPOTS_ACTOR=me
+    export SPOTS_URL=http://127.0.0.1:7778 SPOTS_TOKEN=dev-token SPOTS_ACTOR=me
     s() { target/debug/spots "$@" > /dev/null; }
     s project create "Spots" --key SPT
     s project create "Shop" --key SHO
@@ -51,6 +51,27 @@ lint: web-deps
 e2e: build-web
     rm -rf .e2e
     cd web && npx playwright test
+
+# Build the Docker image, run the browser smoke tests against a container, and check it keeps data and stops on time
+docker-test: web-deps
+    #!/usr/bin/env bash
+    set -euo pipefail
+    docker build -t spots:test .
+    token=$(openssl rand -hex 32)
+    url=http://127.0.0.1:7789
+    id=$(docker run -d --rm -p 127.0.0.1:7789:7777 -e SPOTS_TOKEN="$token" spots:test)
+    trap 'docker stop "$id" > /dev/null' EXIT
+    up() { for _ in $(seq 50); do curl -fs "$url/healthz" > /dev/null && return; sleep 0.2; done; docker logs "$id"; exit 1; }
+    up
+    (cd web && SPOTS_E2E_URL=$url SPOTS_E2E_TOKEN=$token npx playwright test smoke.spec.ts)
+    api=(-fs -H "authorization: Bearer $token" -H 'content-type: application/json')
+    curl "${api[@]}" -d '{"name": "Kept", "key": "KPT"}' "$url/api/projects" > /dev/null
+    start=$SECONDS
+    docker restart "$id" > /dev/null
+    (( SECONDS - start < 5 )) || { echo "the container took $((SECONDS - start)) s to stop; is SIGTERM handled?"; exit 1; }
+    up
+    curl "${api[@]}" "$url/api/projects" | grep -q '"KPT"' || { echo "data didn't survive a restart"; exit 1; }
+    echo "docker image ok"
 
 # Release binary with the board embedded
 build: build-web

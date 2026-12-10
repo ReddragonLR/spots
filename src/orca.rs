@@ -442,7 +442,8 @@ impl Orca {
             .output()
             .map_err(|e| {
                 format!(
-                    "can't run `{}` ({e}); install Orca, or set SPOTS_ORCA_BIN",
+                    "can't run `{}` ({e}); install Orca here (or set SPOTS_ORCA_BIN), \
+                     or run `spots bridge` where Orca runs",
                     self.bin
                 )
             })?;
@@ -460,6 +461,12 @@ impl Orca {
                 .as_str()
                 .map_or_else(|| format!("`orca {what}` failed"), str::to_owned))
         }
+    }
+
+    /// False when there is no `orca` to run here, as opposed to Orca failing.
+    fn installed(&self) -> bool {
+        !matches!(Command::new(&self.bin).arg("--version").output(),
+                  Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     }
 
     fn look(&self, full: bool) -> std::result::Result<Seen, String> {
@@ -560,10 +567,16 @@ pub fn tick(api: &Client, orca: &Orca, full: bool) -> std::result::Result<(), St
         let generation = api.call("GET", "/api/orca", None)?["generation"]
             .as_u64()
             .unwrap_or_default();
-        let mut seen = orca.look(full).unwrap_or_else(|e| Seen {
-            error: Some(e),
-            ..Seen::default()
-        });
+        let mut seen = match orca.look(full) {
+            Ok(seen) => seen,
+            // No Orca on this machine at all (a server, say): stay quiet, so that a `spots bridge`
+            // where Orca does run speaks for it instead of this bridge reporting it broken.
+            Err(e) if !orca.installed() => return Err(e),
+            Err(e) => Seen {
+                error: Some(e),
+                ..Seen::default()
+            },
+        };
         seen.generation = generation;
         answer = api.call("POST", "/api/orca/sync", Some(&json(&seen)))?;
         if let Some(e) = seen.error {

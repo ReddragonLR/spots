@@ -1,13 +1,15 @@
 import { defineConfig, devices } from '@playwright/test';
 
 const port = 7788;
+// `just docker-test` points the smoke tests at a container instead of starting a daemon here.
+const external = process.env.SPOTS_E2E_URL;
 
 export default defineConfig({
   testDir: 'e2e',
   fullyParallel: true,
-  use: { baseURL: `http://127.0.0.1:${port}` },
+  use: { baseURL: external ?? `http://127.0.0.1:${port}` },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
-  webServer: {
+  webServer: external ? undefined : {
     // The real daemon serving the built board, on a throwaway data dir that `just e2e` wipes first.
     // Its Orca bridge talks to the fake Orca, never a real one.
     command: `cargo run --quiet -- serve --port ${port}`,

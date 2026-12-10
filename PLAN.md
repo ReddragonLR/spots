@@ -50,7 +50,10 @@ Orca's own orchestration tasks (`orchestration.db`) are short-lived dispatch uni
   - The same CLI works against a remote daemon by setting `SPOTS_URL` and `SPOTS_TOKEN`.
 - **The bridge runs where Orca runs.** By default it runs inside the local daemon. If Spots runs on EC2 while Orca runs on the laptop, `spots bridge` runs the same code on the laptop against the remote `SPOTS_URL`. If Orca also runs on EC2 (`orca serve`), the daemon's built-in bridge just works.
 - **Configuration is env vars and flags only**, with no config file: `SPOTS_HOME` (default `~/.spots`), `SPOTS_URL`, `SPOTS_TOKEN`, `SPOTS_PORT` (7777), and `SPOTS_ORCA_BIN` (default `orca`; tests point it at a fake).
-- **Daemon lifecycle mirrors `orca serve`.** `spots serve` runs in the foreground. `spots service install|uninstall|status` writes a launchd plist on macOS or a systemd user unit on Linux.
+- **Daemon lifecycle mirrors `orca serve`.** `spots serve` runs in the foreground and stops cleanly on Ctrl-C or SIGTERM (`docker stop`, launchd, systemd).
+  - `spots service install` writes a launchd agent (`~/Library/LaunchAgents/local.spots.plist`, log in `$SPOTS_HOME/spots.log`) or a systemd user unit (`~/.config/systemd/user/spots.service`, log in the journal). It then starts the daemon and waits until it answers.
+  - The unit records `SPOTS_HOME` and the installing shell's `PATH`, because services start with a bare PATH and the bridge has to find `orca`. It never records the token: unit files are readable by anyone on the machine, so the daemon reads `$SPOTS_HOME/token`.
+  - On Linux, install warns if the user doesn't linger, since a user service stops at logout otherwise.
 
 ### Crates
 `tokio`, `axum`, `rusqlite` (bundled, FTS5), `serde`/`serde_json` (`preserve_order`, so TOON columns keep struct order), `serde_urlencoded` (filters as query strings), `clap` (derive), `toon-format` (official TOON implementation, `default-features = false`: its defaults pull in a whole terminal UI stack), `rust-embed` (board assets), `ureq` (blocking HTTP client for the CLI), `getrandom` (token). M2 adds `futures-util` (already in axum's tree; it turns a broadcast channel into the SSE stream).
@@ -59,9 +62,9 @@ Orca's own orchestration tasks (`orchestration.db`) are short-lived dispatch uni
 Security is deliberately not minimal:
 - Bind to `127.0.0.1` by default.
 - A random token is created at `$SPOTS_HOME/token` (mode 0600) on first start. Every API call needs `Authorization: Bearer` or the session cookie.
-- `spots open` opens `/auth?token=…`, which sets an `HttpOnly; SameSite=Strict` cookie and redirects to the board. A remote board shows a one-time token form instead.
+- `spots open` opens `/auth?token=…`, which sets an `HttpOnly; SameSite=Strict` cookie and redirects to the board. A remote board shows a one-time token form instead. Behind a TLS proxy (`X-Forwarded-Proto: https`) the cookie is also `Secure`; it can't be by default because Safari drops `Secure` cookies on `http://localhost`.
 - A Host-header allowlist blocks DNS rebinding: localhost, plus `--public-host` when set.
-- `--bind 0.0.0.0` is for Docker or EC2 only. The docs require TLS in front of it (Caddy) or a Tailscale-only setup.
+- `--bind 0.0.0.0` is for Docker or EC2 only, and it refuses tokens shorter than 32 characters. The README requires TLS in front of it (`compose.yaml` puts Caddy there) or a Tailscale-only setup.
 - Issue descriptions are written by agents, so the board treats them as untrusted. Markdown goes through DOMPurify before it is shown, and the board is served with a strict CSP (`default-src 'self'`, no inline scripts, no framing) in case anything slips through.
 
 ## 4. Data model
@@ -156,8 +159,8 @@ spots start ID [--agent claude]   # a worktree with an agent in Orca; waits unti
 spots current                     # the issue for the Orca worktree you are in
 spots bridge                      # this machine's Orca, for a Spots daemon at SPOTS_URL elsewhere
 
-# later milestones
-spots service install|uninstall|status                                     (M4)
+spots service install [--port] [--bind] [--public-host]   # background daemon: launchd or systemd
+spots service uninstall | status
 ```
 
 Real output from `just seed`, the reason TOON is worth it:
@@ -265,7 +268,7 @@ Rounds run every 10 seconds, and 150 ms after any change in Spots (the bridge li
 
 **Stale looks.** `spots project sync` or a second bridge can run a round while another is in flight. Applying a look taken before a start could archive the new worktree, and one taken before a push could undo it. So the daemon keeps a generation number in memory and bumps it whenever a sync or report changes Orca's side of the database. Each look carries the generation it began at. An older one is turned away (`{"stale": true}`), and the bridge looks again up to eight times.
 
-**Orca missing or down.** A failing `orca` call becomes the bridge's problem. The board says *Orca not connected* and gives the reason, start returns 503, and the bridge logs it once. A bridge not heard from for 30 s counts as gone.
+**Orca missing or down.** A machine with no `orca` at all (a server) reports nothing, so a `spots bridge` on the laptop speaks for Orca without the two flapping. Otherwise a failing `orca` call becomes the bridge's problem. The board says *Orca not connected* and gives the reason, start returns 503, and the bridge logs it once. A bridge not heard from for 30 s counts as gone.
 
 | Spots | Orca `workspaceStatus` |
 |---|---|
@@ -285,17 +288,22 @@ Orca's CLI JSON is the contract. The bridge reads only the fields it needs and i
 This section follows the workspace CLAUDE.md policies: one `justfile`, the whole stack started locally, Playwright for the web UI. There is no mobile app, so Maestro does not apply.
 
 The `justfile` is the source of truth; `just` lists its recipes:
-- `up` (alias `dev`): the daemon on :7777 (`SPOTS_HOME=.dev`, token `dev-token`) and the Vite dev server on :5173, which forwards `/api` and `/auth` to the daemon. Sign in at `http://localhost:5173/auth?token=dev-token`.
+- `up` (alias `dev`): the daemon on :7778, so it doesn't clash with an installed Spots on :7777 (`SPOTS_HOME=.dev`, token `dev-token`), and the Vite dev server on :5173, which forwards `/api` and `/auth` to the daemon. Sign in at `http://localhost:5173/auth?token=dev-token`.
 - `test`: Rust unit tests.
 - `lint`: `cargo fmt --check`, `clippy -D warnings`, and the TypeScript check.
 - `e2e`: Playwright against a fresh daemon (`SPOTS_HOME=.e2e`) serving the built board.
 - `build`: the board, then the release binary with the board embedded.
 - `build-web`: just the board.
+- `docker-test`: builds the image, runs the Playwright smoke spec against a container (`SPOTS_E2E_URL`), and checks that data survives a restart and the container stops within 5 s.
 - `seed`: demo projects and issues in a fresh dev stack, created through the CLI (`rm -rf .dev` to reset).
 
 `just test` also runs `tests/cli.rs`, which starts a real daemon on a free port and drives the `spots` binary as a person and two agents.
 
-`just up` uses your real Orca if it is installed. Its projects sync in read-only; nothing is created in Orca until you press Start in Orca. To use the fake instead: `SPOTS_ORCA_BIN=tests/fake-orca FAKE_ORCA_STATE=.dev/orca.json just up`. `just e2e` and `tests/cli.rs` always use the fake. `docker` comes in M4.
+`just up` uses your real Orca if it is installed. Its projects sync in read-only; nothing is created in Orca until you press Start in Orca. To use the fake instead: `SPOTS_ORCA_BIN=tests/fake-orca FAKE_ORCA_STATE=.dev/orca.json just up`. `just e2e` and `tests/cli.rs` always use the fake.
+
+CI runs `just lint test e2e` and, in a second job, `just docker-test`. Pushing a `v*` tag runs `.github/workflows/release.yml`, which publishes:
+- static binaries for macOS (arm64, x64) and Linux (musl; arm64, x64), with `SHA256SUMS`;
+- a multi-arch image at `ghcr.io/reddragonlr/spots` (the repo is `github.com/ReddragonLR/spots`).
 
 - **Rust unit tests** live in `#[cfg(test)]` next to the code. They cover the parts that can quietly go wrong:
   - identifier allocation
@@ -333,7 +341,7 @@ Each milestone ends with something testable.
 | M1 ✅ | **Tracker core (CLI-first).** Manual projects, task CRUD, statuses, priority, labels, assignee, sub-issues, blocking, `next`, FTS, saved views, TOON/`--json`, SKILL.md. | An agent can run the whole loop from the CLI alone. |
 | M2 ✅ | **Board.** Board and list views, issue panel, drag and drop, SSE live updates, keyboard shortcuts + ⌘K, filters and views, all through the swappable `api.ts` data layer (§7). | Playwright suite green; no `fetch`/`EventSource` outside `api.ts`. |
 | M3 ✅ | **Orca bridge.** Project sync, `spots start` / Start in Orca, two-way status sync, PR and archive tracking, `spots current`, `spots bridge` remote mode. | Fake-orca e2e green; manual smoke against real Orca (§9) passed on Orca 1.4.301. |
-| M4 | **Ship.** `spots service install`, Dockerfile (Node build → musl Rust build → distroless; `/data` volume), release binaries for macOS and Linux (arm64/x64) + GHCR image, README and EC2 guide (Docker + Caddy TLS, or Tailscale). | Fresh install on macOS and on EC2, following only the README. |
+| M4 | **Ship.** `spots service install`, Dockerfile (Node build → musl Rust build → distroless; `/data` volume), release binaries for macOS and Linux (arm64/x64) + GHCR image, README and EC2 guide (Docker + Caddy TLS, or Tailscale). | Fresh install on macOS and on EC2, following only the README. Built and checked locally; waits on a published release. |
 
 **Later, not in v1:**
 - **Orca plugin (`spots-orca`).** This needs **no changes to Orca**. Orca ≥ 1.4.276 already provides everything below, checked against Orca's plugin docs.
@@ -369,6 +377,7 @@ spots/
 │   ├── server.rs    axum routes, auth, SSE, embedded board
 │   ├── db.rs        migrations, queries, Filter
 │   ├── orca.rs      bridge: project sync, worktree poll, start, status push
+│   ├── service.rs   `spots service`: launchd agent / systemd user unit
 │   └── output.rs    TOON / JSON rendering
 ├── migrations/0001_init.sql
 ├── tests/cli.rs     acceptance: the whole loop through the real CLI, and the bridge against the fake
@@ -376,7 +385,9 @@ spots/
 ├── web/             Vite + React board; the repo's only package.json
 │   └── e2e/         Playwright specs
 ├── skills/spots/SKILL.md
-├── Dockerfile
+├── Dockerfile       board → static musl binary → distroless; data in /data
+├── compose.yaml     Spots behind Caddy (automatic HTTPS) for a server
+├── .github/workflows/  ci.yml, release.yml
 ├── justfile
 ├── README.md  PLAN.md  LICENSE
 ```

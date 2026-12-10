@@ -274,6 +274,51 @@ fn people_and_agents_work_through_the_cli() {
     // Deleting never frees the number.
     assert_eq!(me(&["issue", "delete", "sho-2"]), "deleted: SHO-2\n");
     assert!(me(&["issue", "create", "Again", "-p", "SHO"]).starts_with("id: SHO-4\n"));
+
+    // With no `orca` on this machine the built-in bridge stays quiet (a `spots bridge` elsewhere
+    // may speak for Orca), rather than reporting Orca as broken.
+    let orca = ureq::get(format!("{}/api/orca", d.url))
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .call()
+        .unwrap()
+        .into_body()
+        .read_to_string()
+        .unwrap();
+    let orca: Value = serde_json::from_str(&orca).unwrap();
+    assert_eq!(orca["connected"], false);
+    assert!(
+        orca["problem"]
+            .as_str()
+            .unwrap()
+            .starts_with("no Orca bridge is connected"),
+        "{orca}"
+    );
+}
+
+#[test]
+fn the_daemon_stops_cleanly_on_sigterm() {
+    // What `docker stop`, launchd and systemd send.
+    let mut d = Daemon::start("term");
+    let pid = d.child.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = d.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "still running 5 s after SIGTERM"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(status.success(), "{status}");
 }
 
 #[test]

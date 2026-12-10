@@ -76,14 +76,17 @@ impl Client {
             ),
             None => self.agent.run(req.body(()).map_err(|e| e.to_string())?),
         };
-        let mut res = sent.map_err(|e| match e {
-            ureq::Error::ConnectionFailed | ureq::Error::HostNotFound | ureq::Error::Io(_) => {
-                format!(
+        let mut res = sent.map_err(|e| {
+            let down = matches!(e, ureq::Error::ConnectionFailed | ureq::Error::HostNotFound)
+                || matches!(&e, ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::ConnectionRefused);
+            match down {
+                true => format!(
                     "can't reach Spots at {}; start it with `spots serve`, or set SPOTS_URL",
                     self.base
-                )
+                ),
+                // TLS and other failures: say what went wrong, it's rarely "not running".
+                false => format!("can't talk to Spots at {} ({e})", self.base),
             }
-            e => e.to_string(),
         })?;
         let status = res.status();
         let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;

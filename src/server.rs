@@ -518,22 +518,40 @@ struct TokenParam {
 }
 
 /// `spots open` lands here with the token in the query string.
-async fn auth_link(State(s): State<Shared>, Query(p): Query<TokenParam>) -> Response {
-    sign_in(&s, &p.token)
+async fn auth_link(
+    State(s): State<Shared>,
+    headers: HeaderMap,
+    Query(p): Query<TokenParam>,
+) -> Response {
+    sign_in(&s, &headers, &p.token)
 }
 
 /// The board's sign-in form posts here.
-async fn auth_form(State(s): State<Shared>, Form(p): Form<TokenParam>) -> Response {
-    sign_in(&s, &p.token)
+async fn auth_form(
+    State(s): State<Shared>,
+    headers: HeaderMap,
+    Form(p): Form<TokenParam>,
+) -> Response {
+    sign_in(&s, &headers, &p.token)
 }
 
-fn sign_in(s: &AppState, token: &str) -> Response {
+fn sign_in(s: &AppState, headers: &HeaderMap, token: &str) -> Response {
     if !same(token, &s.token) {
         return Redirect::to("/?auth=failed").into_response();
     }
-    // No `Secure`: Safari drops Secure cookies on http://localhost. Remote setups must sit behind TLS.
-    let cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000");
+    // Behind a TLS proxy (Caddy sets this header) the cookie is never sent over plain http.
+    // A forged header could only make the cookie stricter, so it needn't be trusted.
+    let https = headers
+        .get("x-forwarded-proto")
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"https"));
+    let cookie = session_cookie(token, https);
     ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response()
+}
+
+/// `Secure` only over https: Safari drops Secure cookies on http://localhost.
+fn session_cookie(token: &str, https: bool) -> String {
+    let secure = if https { "; Secure" } else { "" };
+    format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000{secure}")
 }
 
 async fn healthz(State(s): State<Shared>) -> Response {
@@ -593,6 +611,13 @@ mod tests {
         }
         assert!(!host_allowed("evil.com", None));
         assert!(!host_allowed("localhost.evil.com", None));
+    }
+
+    #[test]
+    fn the_session_cookie_is_secure_behind_tls() {
+        assert!(session_cookie("t", true).ends_with("; Secure"));
+        assert!(!session_cookie("t", false).contains("Secure"));
+        assert!(session_cookie("t", false).contains("HttpOnly; SameSite=Strict"));
         assert!(!host_allowed("", None));
         assert!(host_allowed(
             "spots.example.com:443",

@@ -1,0 +1,30 @@
+# Spots on a server, with HTTPS. Put a .env file next to this one:
+#
+#   SPOTS_DOMAIN=spots.example.com   # its DNS points at this server, and ports 80 and 443 are open
+#   SPOTS_TOKEN=...                  # `openssl rand -hex 32`; you sign in with it, and so does the CLI
+#
+# then run `docker compose up -d`. Caddy gets the certificate and is the only way in.
+services:
+  spots:
+    image: ${SPOTS_IMAGE:-ghcr.io/reddragonlr/spots:latest}
+    environment:
+      SPOTS_PUBLIC_HOST: ${SPOTS_DOMAIN:?set SPOTS_DOMAIN in .env}
+      SPOTS_TOKEN: ${SPOTS_TOKEN:?set SPOTS_TOKEN in .env}
+    volumes:
+      - spots-data:/data
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    command: caddy reverse-proxy --from ${SPOTS_DOMAIN} --to spots:7777
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy-data:/data
+    restart: unless-stopped
+
+volumes:
+  spots-data:
+  caddy-data:

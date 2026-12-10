@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
-const TOKEN = 'e2e-token';
+// A container listens beyond loopback, so `just docker-test` gives it a long token.
+const TOKEN = process.env.SPOTS_E2E_TOKEN ?? 'e2e-token';
 
 test('API needs the token; the bearer header works', async ({ request }) => {
   expect((await request.get('/api/session')).status()).toBe(401);
