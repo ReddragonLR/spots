@@ -53,7 +53,7 @@ Orca's own orchestration tasks (`orchestration.db`) are short-lived dispatch uni
 - **Daemon lifecycle mirrors `orca serve`.** `spots serve` runs in the foreground. `spots service install|uninstall|status` writes a launchd plist on macOS or a systemd user unit on Linux.
 
 ### Crates
-`tokio`, `axum`, `rusqlite` (bundled, FTS5), `serde`/`serde_json` (`preserve_order`, so TOON columns keep struct order), `serde_urlencoded` (filters as query strings), `clap` (derive), `toon-format` (official TOON implementation, `default-features = false`: its defaults pull in a whole terminal UI stack), `rust-embed` (board assets), `ureq` (blocking HTTP client for the CLI), `getrandom` (token). M2 adds `tokio-stream` (SSE from a broadcast channel).
+`tokio`, `axum`, `rusqlite` (bundled, FTS5), `serde`/`serde_json` (`preserve_order`, so TOON columns keep struct order), `serde_urlencoded` (filters as query strings), `clap` (derive), `toon-format` (official TOON implementation, `default-features = false`: its defaults pull in a whole terminal UI stack), `rust-embed` (board assets), `ureq` (blocking HTTP client for the CLI), `getrandom` (token). M2 adds `futures-util` (already in axum's tree; it turns a broadcast channel into the SSE stream).
 
 ### Security
 Security is deliberately not minimal:
@@ -62,6 +62,7 @@ Security is deliberately not minimal:
 - `spots open` opens `/auth?token=…`, which sets an `HttpOnly; SameSite=Strict` cookie and redirects to the board. A remote board shows a one-time token form instead.
 - A Host-header allowlist blocks DNS rebinding: localhost, plus `--public-host` when set.
 - `--bind 0.0.0.0` is for Docker or EC2 only. The docs require TLS in front of it (Caddy) or a Tailscale-only setup.
+- Issue descriptions are written by agents, so the board treats them as untrusted. Markdown goes through DOMPurify before it is shown, and the board is served with a strict CSP (`default-src 'self'`, no inline scripts, no framing) in case anything slips through.
 
 ## 4. Data model
 
@@ -180,43 +181,55 @@ JSON only; the CLI does the TOON conversion.
 
 ```
 GET/POST        /api/projects                     PATCH /api/projects/{key}
-GET/POST        /api/issues?<Filter>              GET/PATCH/DELETE /api/issues/{id}
+GET/POST        /api/issues?<Filter>[&order=board] GET/PATCH/DELETE /api/issues/{id}
 PUT/DELETE      /api/issues/{id}/blocked-by/{other}
 GET             /api/next?<Filter>                (peek)
 POST            /api/next?<Filter>  {"actor"}     (claim: assign + in_progress, atomically)
 GET             /api/labels                       (labels are created on first use)
 GET             /api/views                        PUT/DELETE /api/views/{name}
 GET             /api/session                      (204 when signed in)
+GET             /api/events                       (SSE: `changed` after every successful write)
 GET             /auth?token=…, POST /auth         (sets cookie)       GET /healthz
 
 later: POST /api/projects/sync, POST /api/issues/{id}/start (M3)
-       GET  /api/events (M2; SSE: {type:"issue.updated"|"issue.deleted"|"project.updated", id})
 ```
 
 - `{id}` is an identifier such as `SHO-12`, case-insensitive.
 - Lists come wrapped (`{"issues": […]}`); one issue comes bare, with `description`, timestamps, `children`, `blocked_by` and `blocking`.
 - Errors are `{"error": "…"}` with 400 (invalid), 404 (not found) or 500.
+- `order=board` lists issues in their manual board order instead of status, then priority, then position.
+- A PATCH can carry `after` and `before` (neighbouring issue ids) for drag and drop. The server puts the issue halfway between them.
+- Events are deliberately coarse: one `changed` signal, and the board refetches. Per-issue events can come later if lists get big. The streams end when the daemon stops, so shutdown never hangs.
 
 ## 7. Board (the Linear-like part)
 
 React + Vite + TS in `web/`. It is built into `web/dist` and embedded with `rust-embed`.
 
-Dependencies: `react`, `@dnd-kit/core` + `@dnd-kit/sortable`, `cmdk`, `marked`. Nothing else until a need is real.
+Dependencies:
+- `react`.
+- `marked` + `dompurify`, because agent-written markdown is untrusted.
+- `@fontsource-variable/atkinson-hyperlegible-next`, self-hosted so the CSP can stay `'self'`.
 
-- **Sidebar.** My issues, Projects (synced from Orca with Orca's colours and icons), Cross-project (`SPOT`), Saved views.
-- **Board view.** One column per status. Cards show the identifier, title, priority, labels, and assignee, plus a *blocked* badge and an *Orca worktree* indicator (live or archived, PR #). Dragging a card between columns changes its status, which is then pushed to Orca. Dragging within a column reorders it.
+Drag and drop is native HTML5, and the command palette is a native `<dialog>` around an ARIA combobox (about 100 lines). Both replace the planned `@dnd-kit` and `cmdk`. Nothing else until a need is real.
+
+- **Look.** Slate and chalk.
+  - Amber always means *you*: your spot, your focus ring, your primary action.
+  - Circles are people and agents, each with one fixed colour everywhere. Squares are projects and labels.
+  - When someone else changes an issue, its card's spot pulses once. That is the only motion nobody asked for, and it honours reduced motion.
+- **Sidebar.** All issues, My issues, Projects (synced from Orca with Orca's colours and icons in M3), Cross-project (`SPOT`), Saved views, and People and agents (who holds how many open issues).
+- **Board view.** One column per status, with canceled hidden. Cards show the identifier, title, priority, labels, and assignee, plus a *blocked* badge. M3 adds an *Orca worktree* indicator (live or archived, PR #). Dragging a card between columns changes its status, and M3 pushes that to Orca. Dragging within a column reorders it.
 - **List view.** Compact rows grouped by status, the same as Linear's default.
 - **Issue panel.**
   - Editable title and markdown description.
   - Pickers for status, priority, assignee, labels, and projects.
   - Parent, sub-issues (with progress), blocked by, and blocking.
-  - **Orca section:** linked worktrees with their status and PR, **Start in Orca** (with an agent dropdown fed by `orca agent installed`), and **Open in Orca** (`orca worktree activate`).
+  - **Orca section (M3):** linked worktrees with their status and PR, **Start in Orca** (with an agent dropdown fed by `orca agent installed`), and **Open in Orca** (`orca worktree activate`).
 - **Filters bar.** Same `Filter` model as the CLI, with *Save as view*.
 - **Search.** `/` focuses search (FTS5).
-- **Keyboard.** `C` new · `/` search · `J/K` move · `Enter` open · `S` status · `P` priority · `A` assignee · `L` labels · `⌘K` command palette.
+- **Keyboard.** `C` new · `/` search · `J/K` move · `Enter` open · `Esc` close · `S` status · `P` priority · `A` assignee · `L` labels · `⌘K` command palette (commands, pickers, and quick open for any issue).
 - **Live.** The board subscribes to `/api/events` and refetches what changed. An agent's CLI update appears without a reload.
 - Dark theme by default.
-- **One data layer.** Every request and the live-update subscription go through `web/src/api.ts`, and nothing else calls `fetch` or `EventSource`. In the browser it uses HTTP and SSE. Inside the Orca plugin panel, which has no network, the same board swaps in `plugin.request` and the worker's `panels.post` messages (§10). Keeping this seam from the start is what makes the panel cheap.
+- **One data layer.** Every request and the live-update subscription go through `web/src/api.ts`, and nothing else calls `fetch` or `EventSource`. In the browser it uses HTTP and SSE. Inside the Orca plugin panel, which has no network, the same board swaps in `plugin.request` and the worker's `panels.post` messages (§10). Keeping this seam from the start is what makes the panel cheap. `just lint` fails if `fetch` or `EventSource` appears anywhere else in `web/src`.
 
 ## 8. Orca bridge (two-way)
 
@@ -274,13 +287,15 @@ Later milestones add `SPOTS_ORCA_BIN=web/e2e/fake-orca` for e2e (M3) and `docker
   - the status mapping and the sync-loop guard
   - TOON output shape
 - **Playwright e2e** (`web/e2e/`) covers:
-  - signing in with the token
-  - creating a task from the board
-  - dragging a card to In Progress
-  - **live update** (CLI changes a task; the board changes without a reload)
+  - signing in with the token, the Host check, and page fallback
+  - creating an issue from a column
+  - dragging a card within a column and into another
+  - **live update** (an agent claims an issue with the CLI; the board changes without a reload)
   - search and saved views
-  - the blocked badge, and `next` skipping blocked tasks
-  - Start in Orca (checked against what the fake was called with)
+  - the issue panel: edits, blockers and the blocked badge, and agent markdown rendered safely
+  - the keyboard: J/K, the status picker, Enter, Esc, and ⌘K
+  - Start in Orca (M3, checked against what the fake was called with)
+- Each e2e test makes its own project, so the specs run in parallel against one daemon.
 - **`web/e2e/fake-orca`** is a small script on `SPOTS_ORCA_BIN`. It returns fixture JSON and logs its calls, so tests never create real worktrees in your Orca.
 - **A manual smoke checklist** in the README covers the real-Orca path: sync, start, status round-trip.
 - **CI** (GitHub Actions, `.github/workflows/ci.yml`): `just lint test`, then `just e2e`.
@@ -293,7 +308,7 @@ Each milestone ends with something testable.
 |---|---|---|
 | M0 ✅ | **Foundations.** Crate, migrations, `spots serve`, token auth + `spots open`, Host check, empty board shell, justfile, CI. | `just up` serves the shell and the Playwright smoke test passes. |
 | M1 ✅ | **Tracker core (CLI-first).** Manual projects, task CRUD, statuses, priority, labels, assignee, sub-issues, blocking, `next`, FTS, saved views, TOON/`--json`, SKILL.md. | An agent can run the whole loop from the CLI alone. |
-| M2 | **Board.** Board and list views, issue panel, drag and drop, SSE live updates, keyboard shortcuts + ⌘K, filters and views, all through the swappable `api.ts` data layer (§7). | Playwright suite green; no `fetch`/`EventSource` outside `api.ts`. |
+| M2 ✅ | **Board.** Board and list views, issue panel, drag and drop, SSE live updates, keyboard shortcuts + ⌘K, filters and views, all through the swappable `api.ts` data layer (§7). | Playwright suite green; no `fetch`/`EventSource` outside `api.ts`. |
 | M3 | **Orca bridge.** Project sync, `spots start` / Start in Orca, two-way status sync, PR and archive tracking, `spots current`, `spots bridge` remote mode. | Fake-orca e2e green; manual smoke against real Orca passes. |
 | M4 | **Ship.** `spots service install`, Dockerfile (Node build → musl Rust build → distroless; `/data` volume), release binaries for macOS and Linux (arm64/x64) + GHCR image, README and EC2 guide (Docker + Caddy TLS, or Tailscale). | Fresh install on macOS and on EC2, following only the README. |
 

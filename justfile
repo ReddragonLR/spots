@@ -45,6 +45,7 @@ lint: web-deps
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     npm --prefix web run typecheck
+    @! grep -rnE '\b(fetch|EventSource)\b' web/src --exclude=api.ts || (echo 'Only web/src/api.ts may talk to the daemon (PLAN.md §7)'; exit 1)
 
 # Playwright tests against a fresh daemon serving the built board
 e2e: build-web

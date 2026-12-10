@@ -1,16 +1,24 @@
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    convert::Infallible,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use axum::{
     Form, Json, Router,
     extract::{Path, Query, Request, State},
-    http::{HeaderMap, StatusCode, Uri, header},
+    http::{HeaderMap, Method, StatusCode, Uri, header},
     middleware::{self, Next},
-    response::{IntoResponse, Redirect, Response},
+    response::{
+        IntoResponse, Redirect, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
     routing::{get, patch, put},
 };
+use futures_util::Stream;
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::broadcast::{self, error::RecvError};
 
 use crate::db::{self, Detail, Filter, NewIssue, Patch};
 
@@ -20,6 +28,16 @@ pub struct AppState {
     pub public_host: Option<String>,
     // ponytail: one connection behind a mutex; add a pool only if lock contention is ever measured.
     pub db: Mutex<Connection>,
+    /// Fan-out to every open `/api/events` stream.
+    pub events: broadcast::Sender<Signal>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Signal {
+    /// Something was written; boards refetch.
+    Changed,
+    /// The daemon is stopping; streams end so graceful shutdown can finish.
+    Shutdown,
 }
 
 impl AppState {
@@ -50,6 +68,11 @@ pub fn router(state: Shared) -> Router {
         .route("/labels", get(list_labels))
         .route("/views", get(list_views))
         .route("/views/{name}", put(save_view).delete(delete_view))
+        .route("/events", get(events))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            notify_on_write,
+        ))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .fallback(|| async { StatusCode::NOT_FOUND });
 
@@ -74,6 +97,31 @@ impl IntoResponse for db::Error {
         };
         (status, Json(json!({ "error": self.to_string() }))).into_response()
     }
+}
+
+// ponytail: one coarse "changed" signal and boards refetch everything; send per-issue events if lists get big.
+/// Any successful write tells open boards to refetch.
+async fn notify_on_write(State(s): State<Shared>, req: Request, next: Next) -> Response {
+    let write = !matches!(*req.method(), Method::GET | Method::HEAD);
+    let res = next.run(req).await;
+    if write && res.status().is_success() {
+        let _ = s.events.send(Signal::Changed); // no listeners is fine
+    }
+    res
+}
+
+/// Server-sent events: `changed` after every write, until the daemon stops.
+async fn events(State(s): State<Shared>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let stream = futures_util::stream::unfold(s.events.subscribe(), |mut rx| async move {
+        match rx.recv().await {
+            // A lagging listener missed some signals; one refetch covers them all.
+            Ok(Signal::Changed) | Err(RecvError::Lagged(_)) => {
+                Some((Ok(Event::default().data("changed")), rx))
+            }
+            Ok(Signal::Shutdown) | Err(RecvError::Closed) => None,
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 type ApiResult<T> = Result<Json<T>, db::Error>;
@@ -118,10 +166,24 @@ async fn update_project(
     )?))
 }
 
-async fn list_issues(State(s): State<Shared>, Query(f): Query<Filter>) -> ApiResult<Value> {
+#[derive(Deserialize)]
+struct ListOrder {
+    /// `board`: manual order (by position) instead of status, priority, position.
+    order: Option<String>,
+}
+
+async fn list_issues(
+    State(s): State<Shared>,
+    Query(f): Query<Filter>,
+    Query(o): Query<ListOrder>,
+) -> ApiResult<Value> {
     let db = s.db();
     let f = db::with_view(&db, f)?;
-    Ok(Json(json!({ "issues": db::list_issues(&db, &f)? })))
+    let issues = match o.order.as_deref() {
+        Some("board") => db::board_issues(&db, &f)?,
+        _ => db::list_issues(&db, &f)?,
+    };
+    Ok(Json(json!({ "issues": issues })))
 }
 
 async fn create_issue(State(s): State<Shared>, Json(n): Json<NewIssue>) -> Created<Detail> {
@@ -302,6 +364,12 @@ async fn healthz(State(s): State<Shared>) -> Response {
 #[allow_missing = true]
 struct Board;
 
+/// Issue descriptions are written by agents, so the board treats them as untrusted:
+/// DOMPurify cleans the markdown, and this policy stops anything that slips through
+/// from loading scripts or calling out.
+const CSP: &str = "default-src 'self'; img-src 'self' data: https:; \
+                   frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
 /// Static board files, with index.html for any other page path (client-side routes).
 async fn board(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
@@ -314,7 +382,10 @@ async fn board(uri: Uri) -> Response {
     }
     match Board::get("index.html") {
         Some(file) => (
-            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CONTENT_SECURITY_POLICY, CSP),
+            ],
             file.data,
         )
             .into_response(),

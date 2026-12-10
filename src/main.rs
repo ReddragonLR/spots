@@ -401,16 +401,19 @@ async fn serve(
         return Err("listening beyond loopback needs a token of at least 32 characters".into());
     }
 
+    let (events, _) = tokio::sync::broadcast::channel(16);
     let state = Arc::new(server::AppState {
         token,
         public_host,
         db: Mutex::new(db::open(&home.join("spots.db"))?),
+        events: events.clone(),
     });
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("spots listening on http://{}", listener.local_addr()?);
     axum::serve(listener, server::router(state))
-        .with_graceful_shutdown(async {
+        .with_graceful_shutdown(async move {
             tokio::signal::ctrl_c().await.ok();
+            let _ = events.send(server::Signal::Shutdown); // end open event streams
         })
         .await?;
     Ok(())

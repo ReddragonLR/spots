@@ -29,7 +29,7 @@ const PRIORITIES: [&str; 5] = ["none", "urgent", "high", "medium", "low"];
 /// Identifier key for issues with no project, or several.
 const CROSS_KEY: &str = "SPOT";
 const LABEL_COLORS: [&str; 8] = [
-    "#e8a33d", "#5fb3b3", "#c678dd", "#e06c75", "#61afef", "#98c379", "#d19a66", "#9aa5b1",
+    "#8fb8c9", "#5fb3b3", "#c678dd", "#e06c75", "#61afef", "#98c379", "#d19a66", "#9aa5b1",
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
@@ -206,6 +206,9 @@ pub struct Patch {
     pub add_projects: Vec<String>,
     #[serde(default)]
     pub remove_projects: Vec<String>,
+    /// Board drag-and-drop: the issues it now sits between (either may be absent).
+    pub after: Option<String>,
+    pub before: Option<String>,
 }
 
 fn now() -> i64 {
@@ -452,8 +455,20 @@ const READY: &str = "i.status = 'todo'
                   where b.blocked_id = i.id and x.status not in ('done', 'canceled'))
   and not exists (select 1 from issues c where c.parent_id = i.id and c.status not in ('done', 'canceled'))";
 
+/// The board's manual order: columns show issues by their dragged position.
+const BOARD_ORDER: &str = "order by i.position";
+
 fn summaries(conn: &Connection, cond: &str, args: impl rusqlite::Params) -> Result<Vec<Summary>> {
-    let mut stmt = conn.prepare(&format!("{SUMMARY_SELECT} where {cond} {ORDER}"))?;
+    summaries_by(conn, cond, ORDER, args)
+}
+
+fn summaries_by(
+    conn: &Connection,
+    cond: &str,
+    order: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<Summary>> {
+    let mut stmt = conn.prepare(&format!("{SUMMARY_SELECT} where {cond} {order}"))?;
     let list = |v: Option<String>| -> Vec<String> {
         v.map(|s| s.split('|').map(str::to_owned).collect())
             .unwrap_or_default()
@@ -542,6 +557,12 @@ fn filter_sql(f: &Filter) -> Result<(String, Vec<Sql>)> {
         args.push(Sql::Text(q));
     }
     Ok((cond.join(" and "), args))
+}
+
+/// Like `list_issues`, in the board's manual order.
+pub fn board_issues(conn: &Connection, f: &Filter) -> Result<Vec<Summary>> {
+    let (cond, args) = filter_sql(f)?;
+    summaries_by(conn, &cond, BOARD_ORDER, params_from_iter(args))
 }
 
 pub fn list_issues(conn: &Connection, f: &Filter) -> Result<Vec<Summary>> {
@@ -742,6 +763,27 @@ pub fn update_issue(conn: &Connection, issue: &str, p: Patch) -> Result<Detail> 
                and project_id = (select id from projects where key = upper(?2))",
             params![id, key.trim()],
         )?;
+    }
+    let neighbour = |id: &Option<String>| -> Result<Option<f64>> {
+        match id.as_deref().and_then(unless_none) {
+            None => Ok(None),
+            Some(id) => Ok(Some(tx.query_row(
+                "select position from issues where id = ?1",
+                [issue_row(&tx, &id)?],
+                |r| r.get(0),
+            )?)),
+        }
+    };
+    // ponytail: halving gaps runs out of float precision after ~50 drops into the same gap;
+    // renumber positions if that ever happens.
+    let position = match (neighbour(&p.after)?, neighbour(&p.before)?) {
+        (Some(a), Some(b)) => Some((a + b) / 2.0),
+        (Some(a), None) => Some(a + 1.0),
+        (None, Some(b)) => Some(b - 1.0),
+        (None, None) => None,
+    };
+    if let Some(position) = position {
+        set("position", &position)?;
     }
     set("updated_at", &now())?;
     tx.commit()?;
@@ -1069,6 +1111,34 @@ mod tests {
             },
         );
         assert_eq!(pick(None), Some(high), "finished blockers release");
+    }
+
+    #[test]
+    fn board_moves_land_between_neighbours() {
+        let conn = mem();
+        let [a, b, c] = ["a", "b", "c"].map(|t| add(&conn, t, &[]));
+        let order = || -> Vec<String> {
+            board_issues(&conn, &Filter::default())
+                .unwrap()
+                .into_iter()
+                .map(|s| s.id)
+                .collect()
+        };
+        let mv = |id: &str, after: Option<&str>, before: Option<&str>| {
+            let p = Patch {
+                after: after.map(Into::into),
+                before: before.map(Into::into),
+                ..Default::default()
+            };
+            update_issue(&conn, id, p).unwrap();
+        };
+        assert_eq!(order(), [a.clone(), b.clone(), c.clone()]);
+        mv(&c, Some(&a), Some(&b));
+        assert_eq!(order(), [a.clone(), c.clone(), b.clone()]);
+        mv(&a, None, Some(&c));
+        assert_eq!(order(), [a.clone(), c.clone(), b.clone()], "top stays top");
+        mv(&a, Some(&b), None);
+        assert_eq!(order(), [c.clone(), b.clone(), a.clone()], "to the bottom");
     }
 
     #[test]

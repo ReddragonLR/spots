@@ -33,12 +33,12 @@ test('the right token at the sign-in form opens the board', async ({ page }) => 
   await page.getByLabel('Access token').fill(TOKEN);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('navigation', { name: 'Main' })).toContainText('Projects');
-  await expect(page.getByText('No issues yet')).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('All issues');
 });
 
 test('the `spots open` link signs in and the session survives a reload', async ({ page }) => {
   await page.goto(`/auth?token=${TOKEN}`);
   await expect(page).toHaveURL('/');
   await page.reload();
-  await expect(page.getByText('No issues yet')).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('All issues');
 });
