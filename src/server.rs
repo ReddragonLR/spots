@@ -1,6 +1,9 @@
 use std::{
     convert::Infallible,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -34,6 +37,8 @@ pub struct AppState {
     pub db: Mutex<Connection>,
     /// Fan-out to every open `/api/events` stream.
     pub events: broadcast::Sender<Signal>,
+    /// Set once the daemon is stopping, for event streams that subscribe after the Shutdown signal.
+    pub stopping: AtomicBool,
     pub orca: Mutex<OrcaLive>,
 }
 
@@ -76,6 +81,12 @@ pub enum Signal {
 }
 
 impl AppState {
+    /// Ends every event stream, including ones opening right now, so graceful shutdown can finish.
+    pub fn shut_down(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        let _ = self.events.send(Signal::Shutdown);
+    }
+
     fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -161,11 +172,15 @@ async fn notify_on_write(State(s): State<Shared>, req: Request, next: Next) -> R
 
 /// Server-sent events: `changed` after every write, until the daemon stops.
 async fn events(State(s): State<Shared>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let stream = futures_util::stream::unfold(s.events.subscribe(), |mut rx| async move {
+    let rx = s.events.subscribe();
+    // Checked after subscribing, so a shutdown can't slip in between and leave this stream open.
+    let rx = (!s.stopping.load(Ordering::SeqCst)).then_some(rx);
+    let stream = futures_util::stream::unfold(rx, |rx| async move {
+        let mut rx = rx?;
         match rx.recv().await {
             // A lagging listener missed some signals; one refetch covers them all.
             Ok(Signal::Changed) | Err(RecvError::Lagged(_)) => {
-                Some((Ok(Event::default().data("changed")), rx))
+                Some((Ok(Event::default().data("changed")), Some(rx)))
             }
             Ok(Signal::Shutdown) | Err(RecvError::Closed) => None,
         }

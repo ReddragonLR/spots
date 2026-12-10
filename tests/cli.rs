@@ -297,28 +297,41 @@ fn people_and_agents_work_through_the_cli() {
 
 #[test]
 fn the_daemon_stops_cleanly_on_sigterm() {
-    // What `docker stop`, launchd and systemd send.
-    let mut d = Daemon::start("term");
-    let pid = d.child.id().to_string();
+    // What `docker stop`, launchd and systemd send. Both ways this broke were races at startup
+    // (the signal beating its handler; an event stream opening after shutdown began), so many
+    // daemons are stopped the moment each says it's up.
+    let runs: Vec<_> = (0..48)
+        .map(|i| {
+            std::thread::spawn(move || {
+                let mut d = Daemon::start(&format!("term{i}"));
+                // At once: running `kill` would give the daemon milliseconds to get ready.
+                let pid = i32::try_from(d.child.id()).unwrap();
+                assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                loop {
+                    if let Some(status) = d.child.try_wait().unwrap() {
+                        break match status.success() {
+                            true => Ok(()),
+                            false => Err(format!("exited with {status}")),
+                        };
+                    }
+                    if std::time::Instant::now() > deadline {
+                        break Err("still running 5 s after SIGTERM".to_owned());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            })
+        })
+        .collect();
+    let failures: Vec<String> = runs
+        .into_iter()
+        .filter_map(|r| r.join().unwrap().err())
+        .collect();
     assert!(
-        Command::new("kill")
-            .args(["-TERM", &pid])
-            .status()
-            .unwrap()
-            .success()
+        failures.is_empty(),
+        "{} of 48: {failures:?}",
+        failures.len()
     );
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let status = loop {
-        if let Some(status) = d.child.try_wait().unwrap() {
-            break status;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "still running 5 s after SIGTERM"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
-    assert!(status.success(), "{status}");
 }
 
 #[test]

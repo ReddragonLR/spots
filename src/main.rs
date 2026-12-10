@@ -571,9 +571,14 @@ async fn serve(
         token,
         public_host,
         db: Mutex::new(db::open(&home.join("spots.db"))?),
-        events: events.clone(),
+        events,
+        stopping: Default::default(),
         orca: Mutex::default(),
     });
+    // Ctrl-C in a terminal; SIGTERM from `docker stop`, launchd and systemd. Registered before
+    // anyone is told the daemon is up, so a stop right after startup still shuts down cleanly.
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let local = listener.local_addr()?;
     println!("spots listening on http://{local}");
@@ -589,20 +594,11 @@ async fn serve(
     )?;
     std::thread::spawn(move || orca::run(api, orca));
 
+    let stopping = state.clone();
     axum::serve(listener, server::router(state))
         .with_graceful_shutdown(async move {
-            // Ctrl-C in a terminal; SIGTERM from `docker stop`, launchd and systemd.
-            let ctrl_c = async {
-                tokio::signal::ctrl_c().await.ok();
-            };
-            let term = async {
-                match signal(SignalKind::terminate()) {
-                    Ok(mut term) => term.recv().await,
-                    Err(_) => std::future::pending().await,
-                };
-            };
-            futures_util::future::select(pin!(ctrl_c), pin!(term)).await;
-            let _ = events.send(server::Signal::Shutdown); // end open event streams
+            futures_util::future::select(pin!(interrupt.recv()), pin!(terminate.recv())).await;
+            stopping.shut_down();
         })
         .await?;
     Ok(())
