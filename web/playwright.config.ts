@@ -1,0 +1,19 @@
+import { defineConfig, devices } from '@playwright/test';
+
+const port = 7788;
+
+export default defineConfig({
+  testDir: 'e2e',
+  fullyParallel: true,
+  use: { baseURL: `http://127.0.0.1:${port}` },
+  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  webServer: {
+    // The real daemon serving the built board, on a throwaway data dir that `just e2e` wipes first.
+    command: `cargo run --quiet -- serve --port ${port}`,
+    cwd: '..',
+    env: { SPOTS_HOME: '.e2e', SPOTS_TOKEN: 'e2e-token' },
+    url: `http://127.0.0.1:${port}/healthz`,
+    reuseExistingServer: false,
+    timeout: 300_000,
+  },
+});

@@ -1,0 +1,65 @@
+:root {
+  --bg: #0e0f11;
+  --panel: #15171a;
+  --border: #24272c;
+  --text: #e7e8ea;
+  --muted: #8b9099;
+  --accent: #e8a33d;
+  --danger: #f2786d;
+  font: 14px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+code {
+  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+.muted { color: var(--muted); }
+.dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+.shell { display: grid; grid-template-columns: 232px 1fr; min-height: 100vh; }
+.shell nav {
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+  padding: 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 600; padding: 4px 8px 14px; }
+.shell nav a { color: var(--text); text-decoration: none; padding: 5px 8px; border-radius: 6px; }
+.shell nav a[aria-current='page'] { background: var(--border); }
+.shell nav h2 {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin: 18px 8px 4px;
+}
+.shell nav p { margin: 0; padding: 0 8px; font-size: 13px; }
+.shell main header { height: 48px; display: flex; align-items: center; padding: 0 20px; border-bottom: 1px solid var(--border); }
+.shell main h1 { font-size: 14px; font-weight: 600; margin: 0; }
+.empty { display: grid; place-items: center; height: calc(100vh - 48px); margin: 0; color: var(--muted); }
+
+.center { min-height: 100vh; display: grid; place-items: center; }
+.signin { width: 320px; display: flex; flex-direction: column; gap: 10px; }
+.signin h1 { display: flex; align-items: center; gap: 8px; font-size: 18px; margin: 0 0 8px; }
+.signin input,
+.signin button { font: inherit; border-radius: 6px; padding: 8px 10px; }
+.signin input { background: var(--panel); color: var(--text); border: 1px solid var(--border); }
+.signin button { background: var(--accent); color: #1a1205; border: 0; font-weight: 600; cursor: pointer; }
+.signin :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.signin [role='alert'] { color: var(--danger); margin: 0; }
+.signin .hint { font-size: 13px; margin: 6px 0 0; }
