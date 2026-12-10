@@ -1,0 +1,105 @@
+//! The CLI's side of the HTTP API. Every command except `serve` and `open` is one call.
+
+use std::path::Path;
+
+use serde_json::Value;
+
+pub struct Client {
+    base: String,
+    token: String,
+    agent: ureq::Agent,
+}
+
+impl Client {
+    pub fn new(url: &str, token: Option<String>, home: &Path) -> Result<Self, String> {
+        let token = match token {
+            Some(t) => t,
+            None => std::fs::read_to_string(home.join("token"))
+                .map_err(|_| {
+                    format!(
+                        "no token: set SPOTS_TOKEN, or run `spots serve` once to create {}",
+                        home.join("token").display()
+                    )
+                })?
+                .trim()
+                .to_owned(),
+        };
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        Ok(Client {
+            base: url.trim_end_matches('/').to_owned(),
+            token,
+            agent,
+        })
+    }
+
+    /// Sends one request; the API's `{"error": …}` becomes the Err message.
+    pub fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+        let req = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}{path}", self.base))
+            .header("authorization", format!("Bearer {}", self.token));
+        let sent = match body {
+            Some(b) => self.agent.run(
+                req.header("content-type", "application/json")
+                    .body(b.to_string())
+                    .map_err(|e| e.to_string())?,
+            ),
+            None => self.agent.run(req.body(()).map_err(|e| e.to_string())?),
+        };
+        let mut res = sent.map_err(|e| match e {
+            ureq::Error::ConnectionFailed | ureq::Error::HostNotFound | ureq::Error::Io(_) => {
+                format!(
+                    "can't reach Spots at {}; start it with `spots serve`, or set SPOTS_URL",
+                    self.base
+                )
+            }
+            e => e.to_string(),
+        })?;
+        let status = res.status();
+        let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
+        if status.is_success() {
+            return match text.as_str() {
+                "" => Ok(Value::Null),
+                _ => serde_json::from_str(&text).map_err(|e| e.to_string()),
+            };
+        }
+        let msg = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v["error"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| {
+                if text.is_empty() {
+                    status.to_string()
+                } else {
+                    text
+                }
+            });
+        Err(match status.as_u16() {
+            401 => format!("{msg}: the token was refused (check SPOTS_TOKEN)"),
+            _ => msg,
+        })
+    }
+}
+
+/// Encodes one URL path segment, or a query value.
+pub fn seg(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn seg_encodes_reserved() {
+        assert_eq!(super::seg("ab-9_.~"), "ab-9_.~");
+        assert_eq!(super::seg("my view/x&y"), "my%20view%2Fx%26y");
+    }
+}

@@ -10,4 +10,8 @@ getrandom = "0.4.4"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 rust-embed = { version = "8.14.0", features = ["mime-guess"] }
 serde = { version = "1.0.230", features = ["derive"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+serde_urlencoded = "0.7.1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "signal"] }
+toon-format = { version = "0.7.0", default-features = false }
+ureq = "3.6.0"

@@ -53,7 +53,7 @@ Orca's own orchestration tasks (`orchestration.db`) are short-lived dispatch uni
 - **Daemon lifecycle mirrors `orca serve`.** `spots serve` runs in the foreground. `spots service install|uninstall|status` writes a launchd plist on macOS or a systemd user unit on Linux.
 
 ### Crates
-`tokio`, `axum`, `rusqlite` (bundled, FTS5), `serde`/`serde_json`, `clap` (derive), `toon-format` (official TOON implementation), `rust-embed` (board assets), `ureq` (blocking HTTP client for the CLI), `tokio-stream` (SSE from a broadcast channel), `getrandom` (token).
+`tokio`, `axum`, `rusqlite` (bundled, FTS5), `serde`/`serde_json` (`preserve_order`, so TOON columns keep struct order), `serde_urlencoded` (filters as query strings), `clap` (derive), `toon-format` (official TOON implementation, `default-features = false`: its defaults pull in a whole terminal UI stack), `rust-embed` (board assets), `ureq` (blocking HTTP client for the CLI), `getrandom` (token). M2 adds `tokio-stream` (SSE from a broadcast channel).
 
 ### Security
 Security is deliberately not minimal:
@@ -68,7 +68,7 @@ Security is deliberately not minimal:
 ```sql
 -- migrations/0001_init.sql; applied in order and tracked with PRAGMA user_version
 create table projects (
-  id          text primary key,          -- orca project id 'github:owner/repo', or 'local:<key>'
+  id          text primary key,          -- orca project id 'github:owner/repo', or 'local:<random hex>'
   key         text not null unique,      -- 'SHO', derived from the name and editable
   name        text not null,
   color       text, icon_url text,       -- from Orca badgeColor / repoIcon
@@ -92,6 +92,7 @@ create table issues (
   created_at  integer not null, updated_at integer not null, completed_at integer,
   unique (key, number)
 );
+create table counters (key text primary key, last integer not null); -- last number per key; never reused
 create table issue_projects (issue_id integer references issues(id) on delete cascade,
                              project_id text references projects(id),
                              primary key (issue_id, project_id));
@@ -117,47 +118,59 @@ create virtual table issues_fts using fts5(title, description, content='issues',
 ```
 
 Rules:
-- **Identifiers.** A task created with exactly one project gets that project's key (`SHO-12`). A task with no project, or with several, gets `SPOT-n`. Changing a project's key only affects new tasks; old identifiers still resolve.
+- **Identifiers.** A task created with exactly one project gets that project's key (`SHO-12`). A task with no project, or with several, gets `SPOT-n`. A sub-issue with no project of its own takes its parent's. Numbers come from `counters`, so a deleted `SHO-5` is never reissued. Changing a project's key only affects new tasks; old identifiers still resolve. The API and CLI accept identifiers only, case-insensitively.
 - **Cross-project tasks** are tasks with more than one row in `issue_projects`.
 - **Cycles.** Blocking and parent relations reject cycles, checked with a recursive CTE on insert.
-- **Ready** means: status is `todo`, every blocker is `done` or `canceled`, and the task has no open sub-issues. `spots next` returns the ready task with the highest priority, then the oldest.
+- **Ready** means: status is `todo`, every blocker is `done` or `canceled`, and the task has no open sub-issues. `spots next` returns the ready task with the highest priority, then the lowest board position (creation order unless someone reordered the column).
+- **Claiming.** `spots next --claim` picks, assigns to the caller and sets `in_progress` in one locked step, skipping tasks assigned to someone else. Two agents asking at once never get the same task.
+- **Lists** hide `done` and `canceled` unless `--status` names them (`--status all` for everything). Order: in progress, in review, todo, backlog, done, canceled; then priority, then position.
+- **Labels** match case-insensitively and are created on first use with a colour from a fixed palette.
 - **One filter type everywhere.** CLI flags, API query params, and saved views all deserialize into a single `Filter` struct: status, project, assignee, label, priority, `q` (FTS), parent, and `ready`.
 - **DB access.** There is one `rusqlite::Connection` behind a `Mutex`. `// ponytail: single connection; add a pool only if lock contention is ever measured.`
 
 ## 5. CLI (agent-first)
 
-The default output is TOON; `--json` switches to JSON. Errors go to stderr as TOON with a non-zero exit code.
+The default output is TOON; `--json` switches to JSON. Errors go to stderr as `error: …` with a non-zero exit code. Global flags, each with an env var: `--url` (`SPOTS_URL`), `--token` (`SPOTS_TOKEN`), `--as` (`SPOTS_ACTOR`, default `me`: recorded as creator and used by `--claim`), `--home` (`SPOTS_HOME`), `--json`.
 
 ```
 spots serve [--port 7777] [--bind 127.0.0.1] [--public-host h]
-spots service install|uninstall|status
 spots open                                   # board in the browser, already signed in
-spots bridge                                 # run the Orca bridge against SPOTS_URL (remote mode)
-
-spots project list | sync | create NAME --key KEY | set KEY [--key NEW] [--name ..]
-spots issue create "title" [-p KEY]... [--parent ID] [--priority urgent|high|medium|low]
-                   [--label L]... [--assignee A] [-d TEXT | --desc-file PATH|-] [--status S]
-spots issue list   [--status S] [-p KEY] [--assignee A] [--label L] [-q TEXT] [--view NAME] [--ready]
-spots issue show ID
-spots issue update ID [--status S] [--title T] [--priority P] [--assignee A]
-                      [--add-label L] [--rm-label L] [--add-project KEY] [--parent ID|none] [-d ..]
-spots issue block ID --by ID      /   spots issue unblock ID --by ID
-spots next [-p KEY] [--assignee A]           # what should I work on?
-spots current                                # task for the Orca worktree I'm in
-spots start ID [--agent claude] [--model M]  # Orca worktree + agent, status → in_progress
-spots view save NAME [filter flags]  /  spots view list
 spots skill                                  # print SKILL.md (embedded) for agents
+
+spots project list | create NAME --key KEY | set KEY [--key NEW] [--name N]
+spots issue create "title" [-p KEY]... [--parent ID] [--priority P] [-l LABEL]... [--assignee A]
+                   [--status S] [-d TEXT | -d -]            # `-d -` reads stdin
+spots issue list   [--status S|all] [-p KEY] [--assignee A|none] [--label L] [--priority P]
+                   [-q TEXT] [--parent ID] [--ready] [--view NAME]
+spots issue show ID
+spots issue update ID [--title T] [--status S] [--priority P] [--assignee A|none] [--parent ID|none]
+                      [--add-label L] [--remove-label L] [--add-project K] [--remove-project K] [-d ..]
+spots issue block ID --by ID  |  unblock ID --by ID  |  delete ID
+spots next [-p KEY] [--assignee A] [--label L] [--claim]
+spots labels
+spots view list | save NAME [filter flags] | delete NAME
+
+# later milestones
+spots project sync  |  spots current  |  spots start ID [--agent claude]   (M3, Orca)
+spots bridge                                                               (M3, remote mode)
+spots service install|uninstall|status                                     (M4)
 ```
 
-Example output, the reason TOON is worth it:
+Real output from `just seed`, the reason TOON is worth it:
 
 ```
-$ spots issue list -p SHO --status todo,in_progress
-issues[3]{id,title,status,priority,assignee,projects,blocked}:
-  SHO-12,Fix checkout rounding,in_progress,high,claude,SHO,false
-  SHO-14,Add retry to webhook handler,todo,medium,,SHO,true
-  SPOT-3,Bump shared proto,todo,low,,SHO|HAG,false
+$ spots issue list
+issues[7]{id,title,status,priority,assignee,projects,labels,parent,blocked}:
+  SHO-1,Fix checkout rounding,in_progress,urgent,claude,SHO,bug,null,false
+  SHO-3,Add retry to webhook handler,in_review,medium,codex,SHO,"",null,false
+  SPT-1,Board view with drag and drop,todo,high,null,SPT,board,null,false
+  SPT-2,Live updates over SSE,todo,high,null,SPT,board,null,false
+  SPT-3,Keyboard shortcuts and command palette,todo,medium,null,SPT,board,null,true
+  SPOT-1,Share money helpers between repos,todo,none,null,SHO|SPT,refactor,null,false
+  SPT-4,Write the EC2 guide,backlog,none,null,SPT,docs,null,false
 ```
+
+Inside a table, lists print as `a|b` and nested objects (a view's filter) as `k=v k=v`, so every row stays one line.
 
 `skills/spots/SKILL.md` ships in the repo and is embedded in the binary. It tells agents how to pick up work (`spots next`, `spots current`), split it into sub-issues, report blockers, and move a task to `in_review` when done.
 
@@ -166,17 +179,23 @@ issues[3]{id,title,status,priority,assignee,projects,blocked}:
 JSON only; the CLI does the TOON conversion.
 
 ```
-GET/POST        /api/projects            POST /api/projects/sync
-GET/POST        /api/issues?<Filter>     GET/PATCH/DELETE /api/issues/{id}
-POST/DELETE     /api/issues/{id}/blocks/{other}
-POST            /api/issues/{id}/start   (Orca)
-GET/POST/DELETE /api/views
-GET/POST        /api/labels
-GET             /api/events              (SSE: {type:"issue.updated"|"issue.deleted"|"project.updated", id})
-GET             /auth?token=…            (sets cookie)       GET /healthz
+GET/POST        /api/projects                     PATCH /api/projects/{key}
+GET/POST        /api/issues?<Filter>              GET/PATCH/DELETE /api/issues/{id}
+PUT/DELETE      /api/issues/{id}/blocked-by/{other}
+GET             /api/next?<Filter>                (peek)
+POST            /api/next?<Filter>  {"actor"}     (claim: assign + in_progress, atomically)
+GET             /api/labels                       (labels are created on first use)
+GET             /api/views                        PUT/DELETE /api/views/{name}
+GET             /api/session                      (204 when signed in)
+GET             /auth?token=…, POST /auth         (sets cookie)       GET /healthz
+
+later: POST /api/projects/sync, POST /api/issues/{id}/start (M3)
+       GET  /api/events (M2; SSE: {type:"issue.updated"|"issue.deleted"|"project.updated", id})
 ```
 
-`{id}` accepts either the identifier (`SHO-12`) or the numeric id.
+- `{id}` is an identifier such as `SHO-12`, case-insensitive.
+- Lists come wrapped (`{"issues": […]}`); one issue comes bare, with `description`, timestamps, `children`, `blocked_by` and `blocking`.
+- Errors are `{"error": "…"}` with 400 (invalid), 404 (not found) or 500.
 
 ## 7. Board (the Linear-like part)
 
@@ -242,8 +261,11 @@ The `justfile` is the source of truth; `just` lists its recipes:
 - `e2e`: Playwright against a fresh daemon (`SPOTS_HOME=.e2e`) serving the built board.
 - `build`: the board, then the release binary with the board embedded.
 - `build-web`: just the board.
+- `seed`: demo projects and issues in a fresh dev stack, created through the CLI (`rm -rf .dev` to reset).
 
-Later milestones add `seed` (M1), `SPOTS_ORCA_BIN=web/e2e/fake-orca` for e2e (M3), and `docker` (M4).
+`just test` also runs `tests/cli.rs`, which starts a real daemon on a free port and drives the `spots` binary as a person and two agents.
+
+Later milestones add `SPOTS_ORCA_BIN=web/e2e/fake-orca` for e2e (M3) and `docker` (M4).
 
 - **Rust unit tests** live in `#[cfg(test)]` next to the code. They cover the parts that can quietly go wrong:
   - identifier allocation
@@ -270,7 +292,7 @@ Each milestone ends with something testable.
 | # | Milestone | Done when |
 |---|---|---|
 | M0 ✅ | **Foundations.** Crate, migrations, `spots serve`, token auth + `spots open`, Host check, empty board shell, justfile, CI. | `just up` serves the shell and the Playwright smoke test passes. |
-| M1 | **Tracker core (CLI-first).** Manual projects, task CRUD, statuses, priority, labels, assignee, sub-issues, blocking, `next`, FTS, saved views, TOON/`--json`, SKILL.md. | An agent can run the whole loop from the CLI alone. |
+| M1 ✅ | **Tracker core (CLI-first).** Manual projects, task CRUD, statuses, priority, labels, assignee, sub-issues, blocking, `next`, FTS, saved views, TOON/`--json`, SKILL.md. | An agent can run the whole loop from the CLI alone. |
 | M2 | **Board.** Board and list views, issue panel, drag and drop, SSE live updates, keyboard shortcuts + ⌘K, filters and views, all through the swappable `api.ts` data layer (§7). | Playwright suite green; no `fetch`/`EventSource` outside `api.ts`. |
 | M3 | **Orca bridge.** Project sync, `spots start` / Start in Orca, two-way status sync, PR and archive tracking, `spots current`, `spots bridge` remote mode. | Fake-orca e2e green; manual smoke against real Orca passes. |
 | M4 | **Ship.** `spots service install`, Dockerfile (Node build → musl Rust build → distroless; `/data` volume), release binaries for macOS and Linux (arm64/x64) + GHCR image, README and EC2 guide (Docker + Caddy TLS, or Tailscale). | Fresh install on macOS and on EC2, following only the README. |
@@ -304,12 +326,14 @@ Each milestone ends with something testable.
 spots/
 ├── Cargo.toml
 ├── src/
-│   ├── main.rs      clap entry; every subcommand except serve/bridge is an HTTP call
+│   ├── main.rs      clap entry; maps each client command to one API call
+│   ├── client.rs    the CLI's HTTP client
 │   ├── server.rs    axum routes, auth, SSE, embedded board
 │   ├── db.rs        migrations, queries, Filter
 │   ├── orca.rs      bridge: project sync, worktree poll, start, status push
 │   └── output.rs    TOON / JSON rendering
 ├── migrations/0001_init.sql
+├── tests/cli.rs     acceptance: people and agents run the whole loop through the real CLI
 ├── web/             Vite + React board; the repo's only package.json
 │   └── e2e/         Playwright specs (later: fake-orca, fixtures)
 ├── skills/spots/SKILL.md

@@ -1,15 +1,18 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::{
-    Form, Router,
-    extract::{Query, Request, State},
+    Form, Json, Router,
+    extract::{Path, Query, Request, State},
     http::{HeaderMap, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
-    routing::get,
+    routing::{get, patch, put},
 };
 use rusqlite::Connection;
 use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::db::{self, Detail, Filter, NewIssue, Patch};
 
 pub struct AppState {
     pub token: String,
@@ -32,6 +35,21 @@ const COOKIE: &str = "spots_token";
 pub fn router(state: Shared) -> Router {
     let api = Router::new()
         .route("/session", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/projects", get(list_projects).post(create_project))
+        .route("/projects/{key}", patch(update_project))
+        .route("/issues", get(list_issues).post(create_issue))
+        .route(
+            "/issues/{id}",
+            get(show_issue).patch(update_issue).delete(delete_issue),
+        )
+        .route(
+            "/issues/{id}/blocked-by/{other}",
+            put(block).delete(unblock),
+        )
+        .route("/next", get(peek_next).post(claim_next))
+        .route("/labels", get(list_labels))
+        .route("/views", get(list_views))
+        .route("/views/{name}", put(save_view).delete(delete_view))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .fallback(|| async { StatusCode::NOT_FOUND });
 
@@ -43,6 +61,152 @@ pub fn router(state: Shared) -> Router {
         .layer(middleware::from_fn_with_state(state.clone(), check_host))
         .with_state(state)
 }
+
+// ---------------------------------------------------------------- API
+// Handlers take the lock and never await while holding it, so each call is atomic.
+
+impl IntoResponse for db::Error {
+    fn into_response(self) -> Response {
+        let status = match self {
+            db::Error::NotFound(_) => StatusCode::NOT_FOUND,
+            db::Error::Invalid(_) => StatusCode::BAD_REQUEST,
+            db::Error::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        (status, Json(json!({ "error": self.to_string() }))).into_response()
+    }
+}
+
+type ApiResult<T> = Result<Json<T>, db::Error>;
+type Created<T> = Result<(StatusCode, Json<T>), db::Error>;
+
+async fn list_projects(State(s): State<Shared>) -> ApiResult<Value> {
+    Ok(Json(json!({ "projects": db::projects(&s.db())? })))
+}
+
+#[derive(Deserialize)]
+struct NewProject {
+    name: String,
+    key: String,
+}
+
+async fn create_project(
+    State(s): State<Shared>,
+    Json(p): Json<NewProject>,
+) -> Created<db::Project> {
+    Ok((
+        StatusCode::CREATED,
+        Json(db::create_project(&s.db(), &p.name, &p.key)?),
+    ))
+}
+
+#[derive(Deserialize)]
+struct ProjectPatch {
+    name: Option<String>,
+    key: Option<String>,
+}
+
+async fn update_project(
+    State(s): State<Shared>,
+    Path(key): Path<String>,
+    Json(p): Json<ProjectPatch>,
+) -> ApiResult<db::Project> {
+    Ok(Json(db::update_project(
+        &s.db(),
+        &key,
+        p.key.as_deref(),
+        p.name.as_deref(),
+    )?))
+}
+
+async fn list_issues(State(s): State<Shared>, Query(f): Query<Filter>) -> ApiResult<Value> {
+    let db = s.db();
+    let f = db::with_view(&db, f)?;
+    Ok(Json(json!({ "issues": db::list_issues(&db, &f)? })))
+}
+
+async fn create_issue(State(s): State<Shared>, Json(n): Json<NewIssue>) -> Created<Detail> {
+    Ok((StatusCode::CREATED, Json(db::create_issue(&s.db(), n)?)))
+}
+
+async fn show_issue(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Detail> {
+    Ok(Json(db::show_issue(&s.db(), &id)?))
+}
+
+async fn update_issue(
+    State(s): State<Shared>,
+    Path(id): Path<String>,
+    Json(p): Json<Patch>,
+) -> ApiResult<Detail> {
+    Ok(Json(db::update_issue(&s.db(), &id, p)?))
+}
+
+async fn delete_issue(State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Value> {
+    db::delete_issue(&s.db(), &id)?;
+    Ok(Json(json!({ "deleted": id.to_ascii_uppercase() })))
+}
+
+async fn block(
+    State(s): State<Shared>,
+    Path((id, by)): Path<(String, String)>,
+) -> ApiResult<Detail> {
+    Ok(Json(db::block(&s.db(), &id, &by)?))
+}
+
+async fn unblock(
+    State(s): State<Shared>,
+    Path((id, by)): Path<(String, String)>,
+) -> ApiResult<Detail> {
+    Ok(Json(db::unblock(&s.db(), &id, &by)?))
+}
+
+async fn peek_next(State(s): State<Shared>, Query(f): Query<Filter>) -> ApiResult<Value> {
+    let db = s.db();
+    let f = db::with_view(&db, f)?;
+    Ok(Json(json!({ "issue": db::next(&db, &f, None)? })))
+}
+
+#[derive(Deserialize)]
+struct Claim {
+    actor: String,
+}
+
+/// Picks and starts the next issue in one step, so two agents never get the same one.
+async fn claim_next(
+    State(s): State<Shared>,
+    Query(f): Query<Filter>,
+    Json(c): Json<Claim>,
+) -> ApiResult<Value> {
+    let actor = c.actor.trim();
+    if actor.is_empty() || actor == "none" {
+        return Err(db::Error::Invalid("claiming needs an actor name".into()));
+    }
+    let db = s.db();
+    let f = db::with_view(&db, f)?;
+    Ok(Json(json!({ "issue": db::next(&db, &f, Some(actor))? })))
+}
+
+async fn list_labels(State(s): State<Shared>) -> ApiResult<Value> {
+    Ok(Json(json!({ "labels": db::labels(&s.db())? })))
+}
+
+async fn list_views(State(s): State<Shared>) -> ApiResult<Value> {
+    Ok(Json(json!({ "views": db::views(&s.db())? })))
+}
+
+async fn save_view(
+    State(s): State<Shared>,
+    Path(name): Path<String>,
+    Json(f): Json<Filter>,
+) -> ApiResult<db::View> {
+    Ok(Json(db::save_view(&s.db(), &name, f)?))
+}
+
+async fn delete_view(State(s): State<Shared>, Path(name): Path<String>) -> ApiResult<Value> {
+    db::delete_view(&s.db(), &name)?;
+    Ok(Json(json!({ "deleted": name })))
+}
+
+// ---------------------------------------------------------------- auth and board
 
 /// Blocks DNS rebinding: a page on evil.com resolving to 127.0.0.1 still sends `Host: evil.com`.
 async fn check_host(State(s): State<Shared>, req: Request, next: Next) -> Response {

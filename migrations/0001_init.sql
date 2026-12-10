@@ -31,6 +31,12 @@ create table issues (
   unique (key, number)
 );
 create index issues_status on issues(status);
+
+-- Last number handed out per key, so a deleted SHO-5 is never reissued.
+create table counters (
+  key  text primary key,
+  last integer not null
+);
 create index issues_parent on issues(parent_id);
 
 create table issue_projects (

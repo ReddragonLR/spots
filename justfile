@@ -15,6 +15,27 @@ up: web-deps
 
 alias dev := up
 
+# Demo projects and issues for a fresh dev stack (`just up` running; `rm -rf .dev` to reset)
+seed:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build -q
+    export SPOTS_URL=http://127.0.0.1:7777 SPOTS_TOKEN=dev-token SPOTS_ACTOR=me
+    s() { target/debug/spots "$@" > /dev/null; }
+    s project create "Spots" --key SPT
+    s project create "Shop" --key SHO
+    s issue create "Board view with drag and drop" -p SPT --priority high -l board
+    s issue create "Live updates over SSE" -p SPT --priority high -l board
+    s issue create "Keyboard shortcuts and command palette" -p SPT --priority medium -l board
+    s issue block SPT-3 --by SPT-1
+    s issue create "Write the EC2 guide" -p SPT --status backlog -l docs
+    s issue create "Fix checkout rounding" -p SHO --priority urgent -l bug --assignee claude --status in_progress
+    s issue create "Round per line item" --parent SHO-1 --status done --assignee claude
+    s issue create "Add retry to webhook handler" -p SHO --priority medium --assignee codex --status in_review
+    s issue create "Share money helpers between repos" -p SPT -p SHO -l refactor
+    s view save "Board work" --label board
+    echo "seeded: http://localhost:5173/auth?token=dev-token"
+
 # Rust unit tests
 test:
     cargo test
