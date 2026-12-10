@@ -79,7 +79,8 @@ function hashColor(name: string): string {
 
 /** Each person or agent keeps one colour everywhere on the board. */
 export const actorColor = (name: string) => (name === ME ? AMBER : hashColor(name));
-export const projectColor = (key: string) => hashColor(key);
+/** Orca's badge colour when the project comes from Orca. */
+export const projectColor = (key: string, color?: string | null) => color ?? hashColor(key);
 export const actorName = (name: string) => (name === ME ? 'You' : name);
 
 /**

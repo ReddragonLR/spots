@@ -31,12 +31,20 @@ async function status(request: APIRequestContext, id: string) {
   return (await (await request.get(`/api/issues/${id}`, { headers: auth })).json()).status;
 }
 
+const repo = (p: string) => fileURLToPath(new URL(`../../${p}`, import.meta.url));
+const ORCA = { SPOTS_ORCA_BIN: repo('tests/fake-orca'), FAKE_ORCA_STATE: repo('.e2e/orca.json') };
+
 /** The CLI, as an agent would run it. */
 function spots(actor: string, ...args: string[]) {
-  return execFileSync(fileURLToPath(new URL('../../target/debug/spots', import.meta.url)), args, {
-    env: { ...process.env, SPOTS_URL: 'http://127.0.0.1:7788', SPOTS_TOKEN: TOKEN, SPOTS_ACTOR: actor },
+  return execFileSync(repo('target/debug/spots'), args, {
+    env: { ...process.env, ...ORCA, SPOTS_URL: 'http://127.0.0.1:7788', SPOTS_TOKEN: TOKEN, SPOTS_ACTOR: actor },
     encoding: 'utf8',
   });
+}
+
+/** The fake Orca, as someone using Orca would. */
+function orca(...args: string[]) {
+  return JSON.parse(execFileSync(ORCA.SPOTS_ORCA_BIN, args, { env: { ...process.env, ...ORCA }, encoding: 'utf8' }));
 }
 
 async function open(page: Page, path: string) {
@@ -172,4 +180,40 @@ test('the keyboard drives the board', async ({ page, request }) => {
   await page.getByRole('dialog', { name: 'Type a command or an issue' }).getByRole('combobox').fill('new issue');
   await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog', { name: 'New issue' })).toBeVisible();
+});
+
+test('Start in Orca launches an agent, and status follows both ways', async ({ page, request }) => {
+  // The daemon's bridge brings in the fake Orca's one project, "demo" (DEM).
+  const keys = async () => ((await (await request.get('/api/projects', { headers: auth })).json()).projects as { key: string }[]).map((p) => p.key);
+  await expect.poll(keys).toContain('DEM');
+  const title = `Orca work ${uid()}`;
+  const id = await issue(request, 'DEM', title);
+  await open(page, `/p/DEM?issue=${id}`);
+  const section = page.getByRole('complementary', { name: `Issue ${id}` }).getByRole('region', { name: 'Orca' });
+
+  await expect(section.getByLabel('Agent')).toHaveValue('claude');
+  await section.getByLabel('Agent').selectOption('codex');
+  await section.getByRole('button', { name: 'Start in Orca' }).click();
+  await expect(section.getByRole('button', { name: 'Open in Orca' })).toBeVisible();
+  await expect(section).toContainText('In progress');
+  const moved = column(page, 'In progress').locator(`[data-card="${id}"]`);
+  await expect(moved.getByText('In Orca')).toBeVisible();
+  await expect(moved.getByRole('img', { name: 'Assigned to codex' })).toBeVisible();
+
+  // What Spots asked Orca for.
+  type Wt = { identity: { key: string }; displayName: string; projectId: string; agent: string; prompt: string; workspaceStatus: string };
+  const worktree = () => (orca('fake', 'state').worktrees as Wt[]).find((w) => w.displayName.startsWith(`${id.toLowerCase()}-`))!;
+  const wt = worktree();
+  expect([wt.projectId, wt.agent]).toEqual(['github:spots-test/demo', 'codex']);
+  expect(wt.prompt).toContain(`${id}: ${title}`);
+
+  // Spots → Orca: moving it to review shows on Orca's board.
+  await page.getByRole('button', { name: 'Close issue' }).click();
+  await card(page, id).dragTo(column(page, 'In review'));
+  await expect.poll(() => worktree().workspaceStatus).toBe('in-review');
+
+  // Orca → Spots: someone completes it in Orca and links a PR; one bridge round brings it over.
+  orca('fake', 'edit', `identity:${wt.identity.key}`, 'workspaceStatus=completed', 'linkedPR=21');
+  spots('me', 'project', 'sync');
+  await expect(column(page, 'Done').locator(`[data-card="${id}"]`)).toContainText('PR #21');
 });

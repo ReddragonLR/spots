@@ -1,0 +1,127 @@
+#!/usr/bin/env node
+// A stand-in for Orca's CLI in tests (SPOTS_ORCA_BIN), so tests never touch a real Orca.
+// It answers the commands the Spots bridge uses, in Orca 1.4's JSON shapes, from a JSON file
+// (FAKE_ORCA_STATE) that is created with one project on first use. Every call is logged there.
+//
+// Test-only commands play the part of someone using Orca:
+//   fake-orca fake edit identity:<key> workspaceStatus=completed linkedPR=12 isArchived=true
+//   fake-orca fake calls          # the logged calls, as JSON
+//   fake-orca fake state          # everything, as JSON
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+
+const file = process.env.FAKE_ORCA_STATE;
+if (!file) {
+  console.error('fake-orca: set FAKE_ORCA_STATE to a JSON file path');
+  process.exit(2);
+}
+
+const argv = process.argv.slice(2).filter((a) => a !== '--json');
+const flag = (name) => {
+  const i = argv.indexOf(`--${name}`);
+  return i === -1 ? undefined : argv[i + 1];
+};
+const ok = (result) => [0, { id: 'fake', ok: true, result }];
+const fail = (code, message) => [1, { id: 'fake', ok: false, error: { code, message } }];
+
+function answer(state) {
+  const [a, b] = argv;
+  const byKey = () => {
+    const sel = flag('worktree') ?? '';
+    return state.worktrees.find((w) => `identity:${w.identity.key}` === sel);
+  };
+  if (a === 'fake' && b === 'calls') return [0, state.calls];
+  if (a === 'fake' && b === 'state') return [0, state];
+  if (a === 'fake' && b === 'edit') {
+    const w = state.worktrees.find((w) => `identity:${w.identity.key}` === argv[2]);
+    if (!w) return fail('selector_not_found', `no worktree ${argv[2]}`);
+    for (const pair of argv.slice(3)) {
+      const [k, v] = pair.split(/=(.*)/s);
+      try {
+        w[k] = JSON.parse(v);
+      } catch {
+        w[k] = v;
+      }
+    }
+    return ok({ worktree: w });
+  }
+  state.calls.push(process.argv.slice(2));
+  if (a === '--version') return [0, '1.4.301'];
+  if (a === 'status') return ok({ runtime: { state: 'ready', reachable: true } });
+  if (a === 'project' && b === 'list') return ok({ projects: state.projects });
+  if (a === 'agent' && b === 'installed') return ok({ agents: state.agents });
+  if (a === 'worktree' && b === 'list') {
+    const limit = Number(flag('limit') ?? 200);
+    const all = state.worktrees;
+    return ok({ worktrees: all.slice(0, limit), totalCount: all.length, truncated: all.length > limit });
+  }
+  if (a === 'worktree' && b === 'create') {
+    const project = state.projects.find((p) => p.id === flag('project'));
+    if (!project) return fail('not_found', `no project ${flag('project')}`);
+    const name = flag('name');
+    const where = path.join(path.dirname(path.resolve(file)), 'worktrees', name);
+    fs.mkdirSync(where, { recursive: true });
+    const worktree = {
+      id: `${project.id}::${where}`,
+      identity: { key: `wt2:local:${randomUUID()}` },
+      projectId: project.id,
+      displayName: name,
+      path: fs.realpathSync(where),
+      comment: flag('comment') ?? '',
+      agent: flag('agent') ?? null,
+      prompt: flag('prompt') ?? null,
+      workspaceStatus: 'in-progress',
+      linkedPR: null,
+      isArchived: false,
+    };
+    state.worktrees.push(worktree);
+    return ok({ worktree, lineage: null, warnings: [] });
+  }
+  if (a === 'worktree' && (b === 'set' || b === 'activate')) {
+    const w = byKey();
+    if (!w) return fail('selector_not_found', `no worktree ${flag('worktree')}`);
+    if (b === 'set' && flag('workspace-status')) w.workspaceStatus = flag('workspace-status');
+    return ok({ worktree: w });
+  }
+  if (a === 'worktree' && b === 'current') {
+    const here = fs.realpathSync(process.cwd());
+    const w = state.worktrees.find((w) => here === w.path || here.startsWith(w.path + path.sep));
+    return w ? ok({ worktree: w }) : fail('selector_not_found', `No Orca workspace contains the current directory: ${here}`);
+  }
+  return fail('unknown_command', `fake-orca doesn't know \`${argv.join(' ')}\``);
+}
+
+// One call at a time: the bridge and a test may both run the fake.
+fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
+const lock = `${file}.lock`;
+for (let tries = 0; ; tries++) {
+  try {
+    fs.mkdirSync(lock);
+    break;
+  } catch (e) {
+    if (e.code !== 'EEXIST' || tries > 1000) throw e;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+  }
+}
+let code, out;
+try {
+  const state = fs.existsSync(file)
+    ? JSON.parse(fs.readFileSync(file, 'utf8'))
+    : {
+        projects: [{ id: 'github:spots-test/demo', displayName: 'demo', badgeColor: '#6cc3ae', repoIcon: null }],
+        agents: [
+          { id: 'claude', name: 'Claude', default: true },
+          { id: 'codex', name: 'Codex', default: false },
+        ],
+        worktrees: [],
+        calls: [],
+      };
+  [code, out] = answer(state);
+  fs.writeFileSync(file, JSON.stringify(state, null, 2));
+} finally {
+  fs.rmdirSync(lock);
+}
+console.log(typeof out === 'string' ? out : JSON.stringify(out, null, 2));
+process.exit(code);

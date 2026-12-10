@@ -15,7 +15,7 @@ export SPOTS_ACTOR=claude   # or codex, etc.
 
 ## The loop
 
-1. **Get work.** If you were given an issue id, read it: `spots issue show SHO-12`. Otherwise take the next ready one:
+1. **Get work.** If you were given an issue id, read it: `spots issue show SHO-12`. In an Orca worktree started from Spots, `spots current` shows the issue you are on. Otherwise take the next ready one:
    ```sh
    spots next --claim            # assigns it to you and sets in_progress, atomically
    spots next --claim -p SHO     # only within project SHO
@@ -40,7 +40,7 @@ export SPOTS_ACTOR=claude   # or codex, etc.
    - What changed, where, and how it was tested
    EOF
    ```
-   Use `--status done` only when no review is needed.
+   Use `--status done` only when no review is needed. In an Orca worktree, status changes show on Orca's board too.
 
 ## Reference
 
@@ -54,6 +54,7 @@ export SPOTS_ACTOR=claude   # or codex, etc.
 | Saved filters | `spots view list`, then `spots issue list --view NAME` |
 | Projects and keys | `spots project list` |
 | Labels in use | `spots labels` |
+| The issue for this Orca worktree | `spots current` |
 | Change fields | `spots issue update ID --priority high --add-label bug --title "…"` |
 
 - **Statuses:** `backlog`, `todo`, `in_progress`, `in_review`, `done`, `canceled`.

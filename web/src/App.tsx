@@ -1,5 +1,5 @@
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react';
-import { api, type Filter, type Label, ME, type Patch, type Project, type Status, type Summary, type View } from './api';
+import { api, type Filter, type Label, ME, type OrcaState, type Patch, type Project, type Status, type Summary, type View } from './api';
 import { Board, List } from './Board';
 import { IssuePanel } from './IssuePanel';
 import { type Command, Palette } from './Palette';
@@ -71,6 +71,7 @@ interface Meta {
   views: View[];
   /** Every open issue, for counts, people, pickers and quick open. */
   active: Summary[];
+  orca: OrcaState;
 }
 type Route = { kind: 'all' } | { kind: 'project'; key: string } | { kind: 'view'; name: string };
 type Mode = 'k' | 's' | 'p' | 'a' | 'l';
@@ -132,9 +133,12 @@ function Shell() {
 
   useEffect(() => {
     let live = true;
-    Promise.all([api.projects(), api.labels(), api.views(), api.issues({})]).then(([projects, labels, views, active]) => {
-      if (live) setMeta({ projects, labels, views, active });
-    }, report);
+    Promise.all([api.projects(), api.labels(), api.views(), api.issues({}), api.orca()]).then(
+      ([projects, labels, views, active, orca]) => {
+        if (live) setMeta({ projects, labels, views, active, orca });
+      },
+      report,
+    );
     return () => {
       live = false;
     };
@@ -346,6 +350,7 @@ function Shell() {
           id={openId}
           tick={tick}
           projects={meta?.projects ?? []}
+          orca={meta?.orca ?? null}
           labelColor={labelColor}
           run={run}
           report={report}
@@ -504,7 +509,7 @@ function paletteFor(
       { label: 'Go to my issues', run: () => go(`/?assignee=${ME}`) },
       ...(ctx.meta?.projects ?? []).map((p) => ({
         label: `Go to ${p.name}`,
-        icon: <span className="swatch" style={{ background: projectColor(p.key) }} />,
+        icon: <span className="swatch" style={{ background: projectColor(p.key, p.color) }} />,
         hint: p.key,
         run: () => go(`/p/${p.key}`),
       })),
@@ -551,7 +556,7 @@ function Sidebar({ meta, onPalette }: { meta: Meta | null; onPalette: () => void
           nav(
             `/p/${p.key}`,
             <>
-              <span className="swatch" style={{ background: projectColor(p.key) }} />
+              <span className="swatch" style={{ background: projectColor(p.key, p.color) }} />
               <span className="name">{p.name}</span>
             </>,
             p.open,
@@ -593,6 +598,11 @@ function Sidebar({ meta, onPalette }: { meta: Meta | null; onPalette: () => void
         )}
         {meta && !people.length && <p>Nobody is holding an open issue.</p>}
       </section>
+      {meta && (
+        <p className={meta.orca.connected ? 'orca-state on' : 'orca-state'} title={meta.orca.problem ?? undefined}>
+          {meta.orca.connected ? 'Orca connected' : 'Orca not connected'}
+        </p>
+      )}
     </nav>
   );
 }

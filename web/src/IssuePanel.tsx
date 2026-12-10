@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, ApiError, type Detail, type Patch, type Priority, type Project, type Status, type Summary } from './api';
+import { api, ApiError, type Detail, type OrcaState, type Patch, type Priority, type Project, type Status, type Summary } from './api';
 import {
   ago,
   day,
@@ -20,6 +20,7 @@ export function IssuePanel({
   id,
   tick,
   projects,
+  orca,
   labelColor,
   run,
   report,
@@ -29,6 +30,7 @@ export function IssuePanel({
   /** Bumped on every change anywhere, so the panel refetches. */
   tick: number;
   projects: Project[];
+  orca: OrcaState | null;
   labelColor: (name: string) => string;
   run: (p: Promise<unknown>) => void;
   report: (e: unknown) => void;
@@ -164,7 +166,12 @@ export function IssuePanel({
           <dt>Projects</dt>
           <dd>
             {issue.projects.map((k) => (
-              <Chip key={k} name={k} color={projectColor(k)} onRemove={() => save({ remove_projects: [k] })} />
+              <Chip
+                key={k}
+                name={k}
+                color={projectColor(k, projects.find((p) => p.key === k)?.color)}
+                onRemove={() => save({ remove_projects: [k] })}
+              />
             ))}
             {projects.some((p) => !issue.projects.includes(p.key)) && (
               <select className="field" aria-label="Add to project" value="" onChange={(e) => save({ add_projects: [e.target.value] })}>
@@ -237,11 +244,115 @@ export function IssuePanel({
           </section>
         )}
 
+        <OrcaSection issue={issue} projects={projects} orca={orca} run={run} />
+
         <p className="meta">
           Created by {issue.created_by ?? 'someone'} on {day(issue.created_at)}. Updated {ago(issue.updated_at)}.
         </p>
       </div>
     </aside>
+  );
+}
+
+const ORCA_STATUS: Record<string, string> = {
+  todo: 'Todo',
+  'in-progress': 'In progress',
+  'in-review': 'In review',
+  completed: 'Completed',
+};
+
+/** Worktrees working on the issue, and Start in Orca. Hidden when Orca isn't part of the picture. */
+function OrcaSection({
+  issue,
+  projects,
+  orca,
+  run,
+}: {
+  issue: Detail;
+  projects: Project[];
+  orca: OrcaState | null;
+  run: (p: Promise<unknown>) => void;
+}) {
+  const live = issue.worktrees.filter((w) => !w.archived);
+  const fromOrca = projects.filter((p) => !p.id.startsWith('local:'));
+  const startable = issue.projects.some((k) => fromOrca.some((p) => p.key === k) && !live.some((w) => w.project === k));
+  const failure = orca?.failure?.startsWith(`${issue.id}:`) ? orca.failure.slice(issue.id.length + 1).trim() : null;
+  if (!issue.worktrees.length && !fromOrca.length) return null;
+
+  return (
+    <section className="section" aria-label="Orca">
+      <h3>Orca</h3>
+      {issue.worktrees.map((w) => (
+        <div className="issue-row" key={w.worktree}>
+          <span className="swatch" style={{ background: projectColor(w.project, projects.find((p) => p.key === w.project)?.color) }} />
+          <span className="id">{w.project}</span>
+          <span className="title">
+            {w.archived ? 'Archived' : (ORCA_STATUS[w.status ?? ''] ?? w.status ?? 'Starting')}
+            {w.pr ? `, PR #${w.pr}` : ''}
+          </span>
+          {!w.archived && (
+            <button className="btn ghost" disabled={!orca?.connected} onClick={() => run(api.activate(w.worktree))}>
+              Open in Orca
+            </button>
+          )}
+        </div>
+      ))}
+      {startable ? (
+        <Start key={live.length} id={issue.id} orca={orca} failure={failure} run={run} />
+      ) : (
+        !issue.worktrees.length && <p className="meta">Add this issue to an Orca project to start it in Orca.</p>
+      )}
+    </section>
+  );
+}
+
+function Start({
+  id,
+  orca,
+  failure,
+  run,
+}: {
+  id: string;
+  orca: OrcaState | null;
+  failure: string | null;
+  run: (p: Promise<unknown>) => void;
+}) {
+  const [starting, setStarting] = useState(false);
+  if (!orca?.connected) return <p className="meta">{orca?.problem ?? 'Checking Orca…'}</p>;
+  const waiting = starting && !failure;
+  return (
+    <form
+      className="start"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const agent = String(new FormData(e.currentTarget).get('agent') ?? '') || undefined;
+        setStarting(true);
+        run(
+          api.start(id, agent).catch((err) => {
+            setStarting(false);
+            throw err;
+          }),
+        );
+      }}
+    >
+      {orca.agents.length > 0 && (
+        <select name="agent" className="field" aria-label="Agent" defaultValue={orca.agents.find((a) => a.default)?.id}>
+          {orca.agents.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name}
+            </option>
+          ))}
+        </select>
+      )}
+      <button className="btn primary" disabled={waiting}>
+        {waiting ? 'Starting in Orca…' : 'Start in Orca'}
+      </button>
+      {failure && (
+        <p className="meta failure" role="alert">
+          {failure}
+        </p>
+      )}
+    </form>
   );
 }
 

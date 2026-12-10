@@ -1,6 +1,7 @@
 use std::{
     convert::Infallible,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -12,7 +13,7 @@ use axum::{
         IntoResponse, Redirect, Response,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::{get, patch, put},
+    routing::{get, patch, post, put},
 };
 use futures_util::Stream;
 use rusqlite::Connection;
@@ -20,7 +21,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::{self, error::RecvError};
 
-use crate::db::{self, Detail, Filter, NewIssue, Patch};
+use crate::{
+    db::{self, Detail, Filter, NewIssue, Patch},
+    orca,
+};
 
 pub struct AppState {
     pub token: String,
@@ -30,6 +34,37 @@ pub struct AppState {
     pub db: Mutex<Connection>,
     /// Fan-out to every open `/api/events` stream.
     pub events: broadcast::Sender<Signal>,
+    pub orca: Mutex<OrcaLive>,
+}
+
+/// The Orca bridge as the daemon last heard from it. Kept in memory: the bridge re-reports every poll.
+#[derive(Default)]
+pub struct OrcaLive {
+    seen: Option<Instant>,
+    /// Why the bridge couldn't read Orca, if it couldn't.
+    error: Option<String>,
+    agents: Vec<orca::Agent>,
+    /// The last thing Orca refused, e.g. a worktree it couldn't create.
+    failure: Option<(Instant, String)>,
+    /// Starts and activations waiting for the bridge's next round.
+    queue: Vec<(Instant, orca::Action)>,
+    /// Bumped whenever a sync or report changes Orca's side of the database. A look at Orca that
+    /// began before the bump is stale: applying it could undo a newer start or status change.
+    generation: u64,
+}
+
+const BRIDGE_GONE: Duration = Duration::from_secs(30);
+const QUEUE_TTL: Duration = Duration::from_secs(60);
+const FAILURE_TTL: Duration = Duration::from_secs(300);
+
+impl OrcaLive {
+    fn connected(&self) -> Result<(), String> {
+        match (self.seen, &self.error) {
+            (Some(t), None) if t.elapsed() < BRIDGE_GONE => Ok(()),
+            (Some(t), Some(e)) if t.elapsed() < BRIDGE_GONE => Err(format!("Orca isn't available: {e}")),
+            _ => Err("no Orca bridge is connected; run `spots serve` where Orca runs, or `spots bridge` there".into()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -43,6 +78,11 @@ pub enum Signal {
 impl AppState {
     fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Never taken while holding `db()` in reverse order: always `orca()` first, or one at a time.
+    fn orca(&self) -> MutexGuard<'_, OrcaLive> {
+        self.orca.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -69,6 +109,12 @@ pub fn router(state: Shared) -> Router {
         .route("/views", get(list_views))
         .route("/views/{name}", put(save_view).delete(delete_view))
         .route("/events", get(events))
+        .route("/orca", get(orca_state))
+        .route("/orca/sync", post(orca_sync))
+        .route("/orca/report", post(orca_report))
+        .route("/issues/{id}/start", post(start_issue))
+        .route("/worktrees/{key}", get(worktree_issue))
+        .route("/worktrees/{key}/activate", post(activate_worktree))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             notify_on_write,
@@ -93,6 +139,7 @@ impl IntoResponse for db::Error {
         let status = match self {
             db::Error::NotFound(_) => StatusCode::NOT_FOUND,
             db::Error::Invalid(_) => StatusCode::BAD_REQUEST,
+            db::Error::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             db::Error::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (status, Json(json!({ "error": self.to_string() }))).into_response()
@@ -100,11 +147,13 @@ impl IntoResponse for db::Error {
 }
 
 // ponytail: one coarse "changed" signal and boards refetch everything; send per-issue events if lists get big.
-/// Any successful write tells open boards to refetch.
+/// A write that changed data tells open boards (and the Orca bridge) to refetch. Writes that changed
+/// nothing stay quiet, which keeps the bridge's polls from waking itself.
 async fn notify_on_write(State(s): State<Shared>, req: Request, next: Next) -> Response {
     let write = !matches!(*req.method(), Method::GET | Method::HEAD);
+    let before = s.db().total_changes();
     let res = next.run(req).await;
-    if write && res.status().is_success() {
+    if write && res.status().is_success() && s.db().total_changes() != before {
         let _ = s.events.send(Signal::Changed); // no listeners is fine
     }
     res
@@ -266,6 +315,142 @@ async fn save_view(
 async fn delete_view(State(s): State<Shared>, Path(name): Path<String>) -> ApiResult<Value> {
     db::delete_view(&s.db(), &name)?;
     Ok(Json(json!({ "deleted": name })))
+}
+
+// ---------------------------------------------------------------- Orca
+
+/// For the board and CLI: is Orca reachable, which agents can it launch, what went wrong last.
+async fn orca_state(State(s): State<Shared>) -> Json<Value> {
+    let live = s.orca();
+    let failure = live
+        .failure
+        .as_ref()
+        .filter(|(t, _)| t.elapsed() < FAILURE_TTL)
+        .map(|f| &f.1);
+    Json(json!({
+        "connected": live.connected().is_ok(),
+        "problem": live.connected().err(),
+        "agents": live.agents,
+        "failure": failure,
+        "generation": live.generation,
+    }))
+}
+
+/// The bridge's poll: apply what it saw, answer with what Orca needs.
+async fn orca_sync(State(s): State<Shared>, Json(seen): Json<orca::Seen>) -> ApiResult<Value> {
+    let mut live = s.orca();
+    live.seen = Some(Instant::now());
+    live.error.clone_from(&seen.error);
+    if let Some(agents) = &seen.agents {
+        live.agents.clone_from(agents);
+    }
+    if seen.error.is_some() {
+        return Ok(Json(json!({ "actions": [] })));
+    }
+    if seen.generation != live.generation {
+        return Ok(Json(json!({ "stale": true })));
+    }
+    let mut actions = {
+        let db = s.db();
+        let before = db.total_changes();
+        let actions = orca::sync(&db, &seen)?;
+        if db.total_changes() != before {
+            live.generation += 1;
+        }
+        actions
+    };
+    live.queue.retain(|(t, _)| t.elapsed() < QUEUE_TTL);
+    actions.extend(live.queue.drain(..).map(|(_, a)| a));
+    Ok(Json(json!({ "actions": actions })))
+}
+
+async fn orca_report(
+    State(s): State<Shared>,
+    Json(done): Json<orca::Done>,
+) -> Result<StatusCode, db::Error> {
+    let mut live = s.orca();
+    {
+        let db = s.db();
+        let before = db.total_changes();
+        orca::report(&db, &done)?;
+        if db.total_changes() != before {
+            live.generation += 1;
+        }
+    }
+    if let Some(e) = done.errors.last() {
+        let new = live.failure.as_ref().is_none_or(|(_, f)| f != e);
+        live.failure = Some((Instant::now(), e.clone()));
+        // Boards show a new failure at once. A repeat (a push Orca keeps refusing) stays quiet,
+        // or the bridge would wake itself in a loop.
+        if new {
+            let _ = s.events.send(Signal::Changed);
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, Default)]
+struct StartRequest {
+    agent: Option<String>,
+}
+
+/// Queues worktrees for the bridge to create; the board and `spots start` watch the issue for them.
+async fn start_issue(
+    State(s): State<Shared>,
+    Path(id): Path<String>,
+    body: Option<Json<StartRequest>>,
+) -> Result<(StatusCode, Json<Value>), db::Error> {
+    let default_agent = {
+        let live = s.orca();
+        live.connected().map_err(db::Error::Unavailable)?;
+        live.agents.iter().find(|a| a.default).map(|a| a.id.clone())
+    };
+    let agent = body
+        .and_then(|b| b.0.agent)
+        .filter(|a| !a.trim().is_empty())
+        .or(default_agent);
+    let actions = orca::start(&s.db(), &id, agent)?;
+    let id = id.trim().to_ascii_uppercase();
+    {
+        let mut live = s.orca();
+        live.queue
+            .retain(|(_, a)| !matches!(a, orca::Action::Start { issue, .. } if *issue == id));
+        live.queue
+            .extend(actions.into_iter().map(|a| (Instant::now(), a)));
+        if live
+            .failure
+            .as_ref()
+            .is_some_and(|(_, f)| f.starts_with(&format!("{id}:")))
+        {
+            live.failure = None;
+        }
+    }
+    let _ = s.events.send(Signal::Changed); // wake the bridge now rather than at its next poll
+    Ok((StatusCode::ACCEPTED, Json(json!({ "queued": id }))))
+}
+
+/// For `spots current`: the issue an Orca worktree is working on.
+async fn worktree_issue(State(s): State<Shared>, Path(key): Path<String>) -> ApiResult<Detail> {
+    Ok(Json(orca::issue_for(&s.db(), &key)?))
+}
+
+async fn activate_worktree(
+    State(s): State<Shared>,
+    Path(key): Path<String>,
+) -> Result<(StatusCode, Json<Value>), db::Error> {
+    orca::issue_for(&s.db(), &key)?;
+    {
+        let mut live = s.orca();
+        live.connected().map_err(db::Error::Unavailable)?;
+        live.queue.push((
+            Instant::now(),
+            orca::Action::Activate {
+                worktree: key.clone(),
+            },
+        ));
+    }
+    let _ = s.events.send(Signal::Changed);
+    Ok((StatusCode::ACCEPTED, Json(json!({ "queued": key }))))
 }
 
 // ---------------------------------------------------------------- auth and board

@@ -131,7 +131,7 @@ Rules:
 
 ## 5. CLI (agent-first)
 
-The default output is TOON; `--json` switches to JSON. Errors go to stderr as `error: …` with a non-zero exit code. Global flags, each with an env var: `--url` (`SPOTS_URL`), `--token` (`SPOTS_TOKEN`), `--as` (`SPOTS_ACTOR`, default `me`: recorded as creator and used by `--claim`), `--home` (`SPOTS_HOME`), `--json`.
+The default output is TOON; `--json` switches to JSON. Errors go to stderr as `error: …` with a non-zero exit code. Global flags, each with an env var: `--url` (`SPOTS_URL`), `--token` (`SPOTS_TOKEN`), `--as` (`SPOTS_ACTOR`, default `me`: recorded as creator and used by `--claim`), `--home` (`SPOTS_HOME`), `--json`, `--orca-bin` (`SPOTS_ORCA_BIN`).
 
 ```
 spots serve [--port 7777] [--bind 127.0.0.1] [--public-host h]
@@ -151,9 +151,12 @@ spots next [-p KEY] [--assignee A] [--label L] [--claim]
 spots labels
 spots view list | save NAME [filter flags] | delete NAME
 
+spots project sync                # bring in Orca's projects now (the daemon also does it every 5 min)
+spots start ID [--agent claude]   # a worktree with an agent in Orca; waits until Orca has made it
+spots current                     # the issue for the Orca worktree you are in
+spots bridge                      # this machine's Orca, for a Spots daemon at SPOTS_URL elsewhere
+
 # later milestones
-spots project sync  |  spots current  |  spots start ID [--agent claude]   (M3, Orca)
-spots bridge                                                               (M3, remote mode)
 spots service install|uninstall|status                                     (M4)
 ```
 
@@ -161,14 +164,14 @@ Real output from `just seed`, the reason TOON is worth it:
 
 ```
 $ spots issue list
-issues[7]{id,title,status,priority,assignee,projects,labels,parent,blocked}:
-  SHO-1,Fix checkout rounding,in_progress,urgent,claude,SHO,bug,null,false
-  SHO-3,Add retry to webhook handler,in_review,medium,codex,SHO,"",null,false
-  SPT-1,Board view with drag and drop,todo,high,null,SPT,board,null,false
-  SPT-2,Live updates over SSE,todo,high,null,SPT,board,null,false
-  SPT-3,Keyboard shortcuts and command palette,todo,medium,null,SPT,board,null,true
-  SPOT-1,Share money helpers between repos,todo,none,null,SHO|SPT,refactor,null,false
-  SPT-4,Write the EC2 guide,backlog,none,null,SPT,docs,null,false
+issues[7]{id,title,status,priority,assignee,projects,labels,parent,blocked,orca,pr}:
+  SHO-1,Fix checkout rounding,in_progress,urgent,claude,SHO,bug,null,false,null,null
+  SHO-3,Add retry to webhook handler,in_review,medium,codex,SHO,"",null,false,null,null
+  SPT-1,Board view with drag and drop,todo,high,null,SPT,board,null,false,null,null
+  SPT-2,Live updates over SSE,todo,high,null,SPT,board,null,false,null,null
+  SPT-3,Keyboard shortcuts and command palette,todo,medium,null,SPT,board,null,true,null,null
+  SPOT-1,Share money helpers between repos,todo,none,null,SHO|SPT,refactor,null,false,null,null
+  SPT-4,Write the EC2 guide,backlog,none,null,SPT,docs,null,false,null,null
 ```
 
 Inside a table, lists print as `a|b` and nested objects (a view's filter) as `k=v k=v`, so every row stays one line.
@@ -188,15 +191,19 @@ POST            /api/next?<Filter>  {"actor"}     (claim: assign + in_progress, 
 GET             /api/labels                       (labels are created on first use)
 GET             /api/views                        PUT/DELETE /api/views/{name}
 GET             /api/session                      (204 when signed in)
-GET             /api/events                       (SSE: `changed` after every successful write)
+GET             /api/events                       (SSE: `changed` after every write that changed data)
 GET             /auth?token=…, POST /auth         (sets cookie)       GET /healthz
 
-later: POST /api/projects/sync, POST /api/issues/{id}/start (M3)
+GET             /api/orca                         (bridge connected?, problem, agents, last failure)
+POST            /api/issues/{id}/start  {"agent"} (202: queued for the bridge)
+GET             /api/worktrees/{key}              (the issue an Orca worktree works on)
+POST            /api/worktrees/{key}/activate     (202: queued for the bridge)
+POST            /api/orca/sync, /api/orca/report  (the bridge's side, §8)
 ```
 
 - `{id}` is an identifier such as `SHO-12`, case-insensitive.
 - Lists come wrapped (`{"issues": […]}`); one issue comes bare, with `description`, timestamps, `children`, `blocked_by` and `blocking`.
-- Errors are `{"error": "…"}` with 400 (invalid), 404 (not found) or 500.
+- Errors are `{"error": "…"}` with 400 (invalid), 404 (not found), 503 (no Orca bridge connected) or 500.
 - `order=board` lists issues in their manual board order instead of status, then priority, then position.
 - A PATCH can carry `after` and `before` (neighbouring issue ids) for drag and drop. The server puts the issue halfway between them.
 - Events are deliberately coarse: one `changed` signal, and the board refetches. Per-issue events can come later if lists get big. The streams end when the daemon stops, so shutdown never hangs.
@@ -216,14 +223,14 @@ Drag and drop is native HTML5, and the command palette is a native `<dialog>` ar
   - Amber always means *you*: your spot, your focus ring, your primary action.
   - Circles are people and agents, each with one fixed colour everywhere. Squares are projects and labels.
   - When someone else changes an issue, its card's spot pulses once. That is the only motion nobody asked for, and it honours reduced motion.
-- **Sidebar.** All issues, My issues, Projects (synced from Orca with Orca's colours and icons in M3), Cross-project (`SPOT`), Saved views, and People and agents (who holds how many open issues).
-- **Board view.** One column per status, with canceled hidden. Cards show the identifier, title, priority, labels, and assignee, plus a *blocked* badge. M3 adds an *Orca worktree* indicator (live or archived, PR #). Dragging a card between columns changes its status, and M3 pushes that to Orca. Dragging within a column reorders it.
+- **Sidebar.** All issues, My issues, Projects (Orca's projects come in with Orca's colours; their icons are stored but not shown yet), Cross-project (`SPOT`), Saved views, People and agents (who holds how many open issues), and whether Orca is connected (hover for why not).
+- **Board view.** One column per status, with canceled hidden. Cards show the identifier, title, priority, labels, and assignee, plus *Blocked*, *In Orca* or *Orca archived*, and *PR #n* badges. Dragging a card between columns changes its status, and the bridge pushes that to Orca. Dragging within a column reorders it.
 - **List view.** Compact rows grouped by status, the same as Linear's default.
 - **Issue panel.**
   - Editable title and markdown description.
   - Pickers for status, priority, assignee, labels, and projects.
   - Parent, sub-issues (with progress), blocked by, and blocking.
-  - **Orca section (M3):** linked worktrees with their status and PR, **Start in Orca** (with an agent dropdown fed by `orca agent installed`), and **Open in Orca** (`orca worktree activate`).
+  - **Orca section:** linked worktrees with their Orca status and PR, **Open in Orca** (`orca worktree activate`), and **Start in Orca** with an agent dropdown fed by `orca agent installed`. When Start can't work it says why (no bridge, Orca down, not in an Orca project), and Orca's refusals show here.
 - **Filters bar.** Same `Filter` model as the CLI, with *Save as view*.
 - **Search.** `/` focuses search (FTS5).
 - **Keyboard.** `C` new · `/` search · `J/K` move · `Enter` open · `Esc` close · `S` status · `P` priority · `A` assignee · `L` labels · `⌘K` command palette (commands, pickers, and quick open for any issue).
@@ -233,22 +240,32 @@ Drag and drop is native HTML5, and the command palette is a native `<dialog>` ar
 
 ## 8. Orca bridge (two-way)
 
+**The daemon decides, the bridge executes.** The bridge only runs `orca … --json` and calls the API. Every rule lives daemon-side in `src/orca.rs` (`sync`, `report`, `start`), so the built-in bridge and `spots bridge` are the same code, and the rules are unit-tested without Orca. One round:
+1. **Look.** `orca worktree list --limit 100000` every round. On the first round and every 5 minutes, also `orca project list` and `orca agent installed`.
+2. **Sync.** `POST /api/orca/sync` with what it saw. The daemon applies Orca's changes in one transaction and answers with actions: status pushes, plus queued starts and "open in Orca".
+3. **Act and report.** The bridge runs the actions and `POST`s `/api/orca/report` with what happened.
+
+Rounds run every 10 seconds, and 150 ms after any change in Spots (the bridge listens to `/api/events`). `// ponytail: polls every 10 s, plus a nudge on every write; Orca plugin events can replace polling.`
+
 **Inbound (Orca → Spots):**
-- **Project sync.** Runs at startup, every 5 minutes, and on `spots project sync`. It upserts from `orca project list --json` by id and archives projects that are gone.
-- **Worktree poll.** Every 10 seconds it reads `orca worktree list --json` and, for each linked `identity.key`:
-  - If `workspaceStatus` differs from `orca_links.orca_status`, someone changed it in Orca. Spots applies the mapped status to the task and records it.
-  - `linkedPR` is copied to `pr_number`.
-  - `isArchived` (or a worktree that has vanished) marks the link archived. The task status is not changed.
-- **Orca not running.** If `orca status` says the runtime is down, the bridge idles and logs it once.
+- **Projects** upsert by Orca id. Orca owns the name and colour; `badgeColor` is kept only if it is `#hex`, and `repoIcon` only if it is `https:`. A new project's key comes from its name (`shop` → `SHO`, then `SHO2`…), skipping keys ever used for issue ids. Projects that leave Orca are archived, never deleted.
+- **Worktrees.** For each live link:
+  - If `workspaceStatus` differs from the recorded `orca_status`, someone changed it in Orca. Spots records it and applies the mapped status. A custom Orca status is only recorded.
+  - `linkedPR` (a number, or `{number, …}` in newer Orca) is copied to `pr_number`.
+  - `isArchived`, or a worktree missing from a complete list, archives the link. The issue's status is left alone. A list Orca cut short (`truncated`) archives nothing. `// ponytail: archiving is one-way; relink if people un-archive in Orca.`
+- **Quiet when idle.** An idle round writes nothing, and `/api/events` fires only when a write changed data, so the bridge never wakes itself.
 
 **Outbound (Spots → Orca):**
-- **`spots start SHO-12` (or the board's Start in Orca):**
-  1. Runs `orca worktree create --project <id> --name sho-12-<slug> --agent <a> --prompt <brief> --comment "spots SHO-12 <url>" --json`.
-  2. Stores the returned `identity.key` in `orca_links`.
-  3. Sets the task to `in_progress`.
-  - For a cross-project task, it creates one worktree per linked project.
-- **Status changes in Spots** run `orca worktree set --worktree identity:<key> --workspace-status <mapped>` on each live link, then update `orca_status`. Because the poll ignores any value it already recorded, there is no sync loop.
-- **The agent brief** is the task title, description, sub-issues, and blockers, plus: "When done, run `spots issue update SHO-12 --status in_review`; see `spots skill`." Agents report their own progress through the CLI. That is how "agent finished → in review" works without Orca plugin events.
+- **`spots start SHO-12` (or Start in Orca)** queues one `orca worktree create --project <id> --name sho-12-<slug> --agent <a> --prompt <brief> --comment "spots SHO-12 <board url>"` for each of the issue's Orca projects that has no live worktree yet.
+  - The agent defaults to Orca's default agent.
+  - The report links each worktree, sets the issue to `in_progress`, and assigns the agent if nobody holds the issue.
+  - Queued actions expire after 60 s if no bridge collects them. Orca's refusals show in the panel and in `spots start` for 5 minutes.
+- **Status.** Each round, every live link whose recorded Orca status differs from its issue's mapped status gets `orca worktree set --worktree identity:<key> --workspace-status <mapped>`, and the report records it. Pushes are compared with what was recorded, so there is no loop. Backlog, canceled, and links with a custom Orca status are not pushed.
+- **The agent brief** is the issue's title, description, sub-issues, and blockers, plus: "`spots skill` explains how to work with Spots … when you're done run `spots issue update SHO-12 --status in_review`." Agents report their own progress through the CLI. That is how "agent finished → in review" works without Orca plugin events.
+
+**Stale looks.** `spots project sync` or a second bridge can run a round while another is in flight. Applying a look taken before a start could archive the new worktree, and one taken before a push could undo it. So the daemon keeps a generation number in memory and bumps it whenever a sync or report changes Orca's side of the database. Each look carries the generation it began at. An older one is turned away (`{"stale": true}`), and the bridge looks again up to eight times.
+
+**Orca missing or down.** A failing `orca` call becomes the bridge's problem. The board says *Orca not connected* and gives the reason, start returns 503, and the bridge logs it once. A bridge not heard from for 30 s counts as gone.
 
 | Spots | Orca `workspaceStatus` |
 |---|---|
@@ -259,9 +276,9 @@ Drag and drop is native HTML5, and the command palette is a native `<dialog>` ar
 | done | completed |
 | canceled | — (not pushed) |
 
-Unknown or custom Orca statuses are ignored. `// ponytail: last change wins per link; cross-project tasks with diverging worktree statuses just take the latest. Add per-link status display if that confuses.`
+`// ponytail: last change wins per link; cross-project issues with diverging worktree statuses take the latest.`
 
-Orca's CLI JSON is the contract. The bridge checks `orca --version` at startup and ignores unknown fields; that is serde's default. Tests use fixtures captured from real output.
+Orca's CLI JSON is the contract. The bridge reads only the fields it needs and ignores the rest. Worktrees without an `identity` (legacy rows) are skipped. There is no version check; `tests/fake-orca` mirrors the Orca 1.4.301 shapes the bridge relies on.
 
 ## 9. Local development and testing
 
@@ -278,13 +295,13 @@ The `justfile` is the source of truth; `just` lists its recipes:
 
 `just test` also runs `tests/cli.rs`, which starts a real daemon on a free port and drives the `spots` binary as a person and two agents.
 
-Later milestones add `SPOTS_ORCA_BIN=web/e2e/fake-orca` for e2e (M3) and `docker` (M4).
+`just up` uses your real Orca if it is installed. Its projects sync in read-only; nothing is created in Orca until you press Start in Orca. To use the fake instead: `SPOTS_ORCA_BIN=tests/fake-orca FAKE_ORCA_STATE=.dev/orca.json just up`. `just e2e` and `tests/cli.rs` always use the fake. `docker` comes in M4.
 
 - **Rust unit tests** live in `#[cfg(test)]` next to the code. They cover the parts that can quietly go wrong:
   - identifier allocation
   - the ready/`next` rules and cycle rejection
   - the FTS triggers
-  - the status mapping and the sync-loop guard
+  - Orca sync: project upsert and key choice, both status directions without a loop, custom statuses, PRs, archiving (and not on a cut-short list), idle rounds writing nothing, lenient JSON reading
   - TOON output shape
 - **Playwright e2e** (`web/e2e/`) covers:
   - signing in with the token, the Host check, and page fallback
@@ -294,10 +311,16 @@ Later milestones add `SPOTS_ORCA_BIN=web/e2e/fake-orca` for e2e (M3) and `docker
   - search and saved views
   - the issue panel: edits, blockers and the blocked badge, and agent markdown rendered safely
   - the keyboard: J/K, the status picker, Enter, Esc, and ⌘K
-  - Start in Orca (M3, checked against what the fake was called with)
+  - Start in Orca: what the fake was asked for, the panel and card badges, a status push after a drag, and a change made in Orca coming back
 - Each e2e test makes its own project, so the specs run in parallel against one daemon.
-- **`web/e2e/fake-orca`** is a small script on `SPOTS_ORCA_BIN`. It returns fixture JSON and logs its calls, so tests never create real worktrees in your Orca.
-- **A manual smoke checklist** in the README covers the real-Orca path: sync, start, status round-trip.
+- **`tests/fake-orca`** is a small Node script on `SPOTS_ORCA_BIN`. It answers in Orca 1.4.301's JSON shapes from a state file (`FAKE_ORCA_STATE`) and logs every call. `fake edit` and `fake state` let tests act as someone using Orca. Tests never touch your real Orca.
+- **Real-Orca smoke (manual).** It creates a real worktree and launches an agent, so it is run by hand:
+  1. `just up`. The sidebar says *Orca connected*, and your Orca projects appear with their colours.
+  2. Make an issue in one of them and press **Start in Orca**. A worktree `<id>-<slug>` appears in Orca with the agent working on the brief, and the card moves to In progress.
+  3. Drag the card to In review. Orca's workspace board follows within a second.
+  4. In the worktree's terminal, `spots current` prints the issue.
+  5. Mark the worktree completed in Orca. The card moves to Done within 10 seconds.
+  6. Archive the worktree in Orca. The card shows *Orca archived*.
 - **CI** (GitHub Actions, `.github/workflows/ci.yml`): `just lint test`, then `just e2e`.
 
 ## 10. Milestones
@@ -309,7 +332,7 @@ Each milestone ends with something testable.
 | M0 ✅ | **Foundations.** Crate, migrations, `spots serve`, token auth + `spots open`, Host check, empty board shell, justfile, CI. | `just up` serves the shell and the Playwright smoke test passes. |
 | M1 ✅ | **Tracker core (CLI-first).** Manual projects, task CRUD, statuses, priority, labels, assignee, sub-issues, blocking, `next`, FTS, saved views, TOON/`--json`, SKILL.md. | An agent can run the whole loop from the CLI alone. |
 | M2 ✅ | **Board.** Board and list views, issue panel, drag and drop, SSE live updates, keyboard shortcuts + ⌘K, filters and views, all through the swappable `api.ts` data layer (§7). | Playwright suite green; no `fetch`/`EventSource` outside `api.ts`. |
-| M3 | **Orca bridge.** Project sync, `spots start` / Start in Orca, two-way status sync, PR and archive tracking, `spots current`, `spots bridge` remote mode. | Fake-orca e2e green; manual smoke against real Orca passes. |
+| M3 | **Orca bridge.** Project sync, `spots start` / Start in Orca, two-way status sync, PR and archive tracking, `spots current`, `spots bridge` remote mode. | Fake-orca e2e green ✅; manual smoke against real Orca (§9) passes. |
 | M4 | **Ship.** `spots service install`, Dockerfile (Node build → musl Rust build → distroless; `/data` volume), release binaries for macOS and Linux (arm64/x64) + GHCR image, README and EC2 guide (Docker + Caddy TLS, or Tailscale). | Fresh install on macOS and on EC2, following only the README. |
 
 **Later, not in v1:**
@@ -348,9 +371,10 @@ spots/
 │   ├── orca.rs      bridge: project sync, worktree poll, start, status push
 │   └── output.rs    TOON / JSON rendering
 ├── migrations/0001_init.sql
-├── tests/cli.rs     acceptance: people and agents run the whole loop through the real CLI
+├── tests/cli.rs     acceptance: the whole loop through the real CLI, and the bridge against the fake
+├── tests/fake-orca  stand-in for Orca's CLI, for tests
 ├── web/             Vite + React board; the repo's only package.json
-│   └── e2e/         Playwright specs (later: fake-orca, fixtures)
+│   └── e2e/         Playwright specs
 ├── skills/spots/SKILL.md
 ├── Dockerfile
 ├── justfile
@@ -361,7 +385,7 @@ The crate is a single crate, not a workspace, and builds one binary. Split it on
 
 ## 12. Risks
 
-- **Orca moves fast** (v1.4.x, frequent releases). The bridge relies only on documented CLI JSON, keys on `identity.key`, checks the version, and keeps fixture tests.
+- **Orca moves fast** (v1.4.x, frequent releases). The bridge relies only on documented CLI JSON, keys on `identity.key`, reads only the fields it needs, and the fake mirrors those shapes.
 - **Spots links can't show up in Orca's reference list.** Orca rejects non-provider URLs. Until task sources exist, the link lives in the worktree `--comment` and the `sho-12-…` name.
 - **Poll latency** for changes made in Orca is up to 10 seconds. The plugin event path replaces polling if that matters.
 - **Remote daemon with a local Orca** needs `spots bridge` running on the laptop. The README should say this clearly.

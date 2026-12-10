@@ -136,10 +136,13 @@ function Card({
 }
 
 function Meta({ issue, labelColor, className }: { issue: Summary; labelColor: (n: string) => string; className: string }) {
-  if (!issue.blocked && !issue.labels.length && !issue.parent) return className === 'row-meta' ? <span /> : null;
+  if (!issue.blocked && !issue.labels.length && !issue.parent && !issue.orca) return className === 'row-meta' ? <span /> : null;
   return (
     <div className={className}>
       {issue.blocked && <span className="badge blocked">Blocked</span>}
+      {issue.orca === 'live' && <span className="badge">In Orca</span>}
+      {issue.orca === 'archived' && <span className="badge muted">Orca archived</span>}
+      {issue.pr && <span className="badge">PR #{issue.pr}</span>}
       {issue.parent && <span>Sub-issue of {issue.parent}</span>}
       {issue.labels.map((l) => (
         <span key={l} className="label">

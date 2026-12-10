@@ -9,9 +9,15 @@ export default defineConfig({
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
     // The real daemon serving the built board, on a throwaway data dir that `just e2e` wipes first.
+    // Its Orca bridge talks to the fake Orca, never a real one.
     command: `cargo run --quiet -- serve --port ${port}`,
     cwd: '..',
-    env: { SPOTS_HOME: '.e2e', SPOTS_TOKEN: 'e2e-token' },
+    env: {
+      SPOTS_HOME: '.e2e',
+      SPOTS_TOKEN: 'e2e-token',
+      SPOTS_ORCA_BIN: 'tests/fake-orca',
+      FAKE_ORCA_STATE: '.e2e/orca.json',
+    },
     url: `http://127.0.0.1:${port}/healthz`,
     reuseExistingServer: false,
     timeout: 300_000,

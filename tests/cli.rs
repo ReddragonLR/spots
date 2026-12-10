@@ -1,12 +1,16 @@
-//! M1 acceptance: people and agents run the whole loop through the real CLI and daemon.
+//! Acceptance: people and agents run the whole loop through the real CLI and daemon (M1),
+//! and the Orca bridge works against a fake Orca (M3).
 
 use std::{
     io::{BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
 };
 
+use serde_json::Value;
+
 const BIN: &str = env!("CARGO_BIN_EXE_spots");
+const FAKE_ORCA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-orca");
 const TOKEN: &str = "it-token";
 
 struct Daemon {
@@ -14,16 +18,34 @@ struct Daemon {
     _stdout: BufReader<ChildStdout>, // kept open so the daemon can still print
     url: String,
     home: PathBuf,
+    /// SPOTS_ORCA_BIN for the daemon and the CLI: the fake, or a path that doesn't exist.
+    orca: String,
 }
 
 impl Daemon {
+    /// A daemon with no Orca: its bridge just idles.
     fn start(name: &str) -> Self {
+        Self::spawn(name, false)
+    }
+
+    /// A daemon whose bridge (and CLI) use the fake Orca, with its state in `<home>/orca.json`.
+    fn with_orca(name: &str) -> Self {
+        Self::spawn(name, true)
+    }
+
+    fn spawn(name: &str, orca: bool) -> Self {
         let home = std::env::temp_dir().join(format!("spots-it-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
+        let orca = match orca {
+            true => FAKE_ORCA.to_owned(),
+            false => home.join("no-orca").display().to_string(),
+        };
         let mut child = Command::new(BIN)
             .args(["serve", "--port", "0"])
             .env("SPOTS_HOME", &home)
             .env("SPOTS_TOKEN", TOKEN)
+            .env("SPOTS_ORCA_BIN", &orca)
+            .env("FAKE_ORCA_STATE", home.join("orca.json"))
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -36,16 +58,32 @@ impl Daemon {
             _stdout: stdout,
             url,
             home,
+            orca,
         }
     }
 
     /// `spots <args>` as `actor`, with `stdin` piped in. Ok(stdout) or Err(stderr).
     fn run(&self, actor: &str, token: &str, args: &[&str], stdin: &str) -> Result<String, String> {
+        self.run_in(&self.home, actor, token, args, stdin)
+    }
+
+    fn run_in(
+        &self,
+        dir: &Path,
+        actor: &str,
+        token: &str,
+        args: &[&str],
+        stdin: &str,
+    ) -> Result<String, String> {
+        std::fs::create_dir_all(dir).unwrap();
         let mut child = Command::new(BIN)
             .args(args)
+            .current_dir(dir)
             .env("SPOTS_URL", &self.url)
             .env("SPOTS_TOKEN", token)
             .env("SPOTS_ACTOR", actor)
+            .env("SPOTS_ORCA_BIN", &self.orca)
+            .env("FAKE_ORCA_STATE", self.home.join("orca.json"))
             .env_remove("SPOTS_HOME")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -69,6 +107,26 @@ impl Daemon {
 
     fn spots(&self, actor: &str, args: &[&str]) -> Result<String, String> {
         self.run(actor, TOKEN, args, "")
+    }
+
+    /// Runs the fake Orca directly, as a test playing someone using Orca.
+    fn orca(&self, args: &[&str]) -> Value {
+        let out = Command::new(FAKE_ORCA)
+            .args(args)
+            .env("FAKE_ORCA_STATE", self.home.join("orca.json"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn orca_worktree(&self) -> Value {
+        let state = std::fs::read_to_string(self.home.join("orca.json")).unwrap();
+        serde_json::from_str::<Value>(&state).unwrap()["worktrees"][0].clone()
     }
 }
 
@@ -168,9 +226,9 @@ fn people_and_agents_work_through_the_cli() {
     // Lists are one compact table; done work is hidden unless asked for.
     assert_eq!(
         me(&["issue", "list", "-p", "SHO"]),
-        "issues[2]{id,title,status,priority,assignee,projects,labels,parent,blocked}:\n  \
-         SPOT-1,Bump shared proto,in_progress,none,codex,API|SHO,\"\",null,false\n  \
-         SHO-2,Add webhook retry,todo,none,null,SHO,\"\",null,false\n"
+        "issues[2]{id,title,status,priority,assignee,projects,labels,parent,blocked,orca,pr}:\n  \
+         SPOT-1,Bump shared proto,in_progress,none,codex,API|SHO,\"\",null,false,null,null\n  \
+         SHO-2,Add webhook retry,todo,none,null,SHO,\"\",null,false,null,null\n"
     );
     let all: serde_json::Value =
         serde_json::from_str(&me(&["issue", "list", "--status", "all", "--json"])).unwrap();
@@ -216,6 +274,131 @@ fn people_and_agents_work_through_the_cli() {
     // Deleting never frees the number.
     assert_eq!(me(&["issue", "delete", "sho-2"]), "deleted: SHO-2\n");
     assert!(me(&["issue", "create", "Again", "-p", "SHO"]).starts_with("id: SHO-4\n"));
+}
+
+#[test]
+fn the_orca_bridge_syncs_projects_starts_agents_and_mirrors_status() {
+    let d = Daemon::with_orca("orca");
+    let me = |args: &[&str]| d.spots("me", args).unwrap();
+    let status_in_orca = || d.orca_worktree()["workspaceStatus"].clone();
+
+    // Orca's projects come in with their colours.
+    assert!(
+        me(&["project", "sync"]).contains("DEM,demo,\"github:spots-test/demo\",0,\"#6cc3ae\""),
+        "{}",
+        me(&["project", "list"])
+    );
+
+    // Starting an issue creates a worktree with Orca's default agent and hands the issue to it.
+    me(&[
+        "issue",
+        "create",
+        "Fix checkout",
+        "-p",
+        "DEM",
+        "-d",
+        "Round per line item.",
+    ]);
+    let started = me(&["start", "DEM-1"]);
+    assert!(started.contains("status: in_progress\n"), "{started}");
+    assert!(started.contains("assignee: claude\n"), "{started}");
+    assert!(
+        started.contains("worktrees[1]{worktree,project,status,pr,archived}:"),
+        "{started}"
+    );
+    let wt = d.orca_worktree();
+    let key = wt["identity"]["key"].as_str().unwrap().to_owned();
+    assert_eq!(wt["projectId"], "github:spots-test/demo");
+    assert_eq!(wt["displayName"], "dem-1-fix-checkout");
+    assert_eq!(wt["agent"], "claude");
+    let prompt = wt["prompt"].as_str().unwrap();
+    assert!(
+        prompt.starts_with("DEM-1: Fix checkout\n\nRound per line item.\n"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("spots issue update DEM-1 --status in_review"),
+        "{prompt}"
+    );
+    assert!(
+        wt["comment"]
+            .as_str()
+            .unwrap()
+            .starts_with("spots DEM-1 http://127.0.0.1:")
+    );
+
+    // A look at Orca taken before the start (by a second bridge, say) is turned away rather than
+    // archiving the worktree it didn't see yet.
+    let stale = ureq::post(format!("{}/api/orca/sync", d.url))
+        .header("authorization", format!("Bearer {TOKEN}"))
+        .header("content-type", "application/json")
+        .send(r#"{"worktrees": [], "complete": true, "generation": 0}"#)
+        .unwrap()
+        .into_body()
+        .read_to_string()
+        .unwrap();
+    assert_eq!(stale, r#"{"stale":true}"#);
+    assert!(me(&["issue", "show", "DEM-1"]).contains("orca: live\n"));
+
+    // The agent inside the worktree asks which issue it is on.
+    let here = PathBuf::from(wt["path"].as_str().unwrap());
+    let current = d.run_in(&here, "claude", TOKEN, &["current"], "").unwrap();
+    assert!(current.starts_with("id: DEM-1\n"), "{current}");
+    assert!(
+        d.spots("me", &["current"])
+            .unwrap_err()
+            .contains("No Orca workspace contains"),
+        "outside a worktree, Orca's own message comes through"
+    );
+
+    // Spots → Orca: the agent sends it for review and Orca's board follows.
+    d.spots(
+        "claude",
+        &["issue", "update", "DEM-1", "--status", "in_review"],
+    )
+    .unwrap();
+    me(&["project", "sync"]); // one bridge round now, rather than waiting for the daemon's poll
+    assert_eq!(status_in_orca(), "in-review");
+
+    // Orca → Spots: someone completes it in Orca and links the PR.
+    d.orca(&[
+        "fake",
+        "edit",
+        &format!("identity:{key}"),
+        "workspaceStatus=completed",
+        "linkedPR=7",
+    ]);
+    me(&["project", "sync"]);
+    let done: Value = serde_json::from_str(&me(&["issue", "show", "DEM-1", "--json"])).unwrap();
+    assert_eq!(
+        (&done["status"], &done["pr"], &done["orca"]),
+        (&"done".into(), &7.into(), &"live".into())
+    );
+
+    // Archiving the worktree in Orca leaves the issue alone, and no push goes to an archived worktree.
+    d.orca(&[
+        "fake",
+        "edit",
+        &format!("identity:{key}"),
+        "isArchived=true",
+    ]);
+    me(&["project", "sync"]);
+    me(&["issue", "update", "DEM-1", "--status", "todo"]);
+    me(&["project", "sync"]);
+    let row = me(&["issue", "list", "--status", "all"]);
+    assert!(
+        row.contains("DEM-1,Fix checkout,todo,none,claude,DEM,\"\",null,false,archived,7"),
+        "{row}"
+    );
+    assert_eq!(status_in_orca(), "completed");
+
+    // Issues outside Orca projects can't start.
+    me(&["issue", "create", "Local only"]);
+    assert!(
+        d.spots("me", &["start", "SPOT-1"])
+            .unwrap_err()
+            .contains("isn't in an Orca project")
+    );
 }
 
 #[test]

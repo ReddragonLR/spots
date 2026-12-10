@@ -56,6 +56,8 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
 pub enum Error {
     NotFound(String),
     Invalid(String),
+    /// Something outside Spots isn't there yet, e.g. no Orca bridge is connected.
+    Unavailable(String),
     Db(rusqlite::Error),
 }
 
@@ -68,7 +70,7 @@ impl From<rusqlite::Error> for Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Error::NotFound(m) | Error::Invalid(m) => f.write_str(m),
+            Error::NotFound(m) | Error::Invalid(m) | Error::Unavailable(m) => f.write_str(m),
             Error::Db(e) => write!(f, "database error: {e}"),
         }
     }
@@ -76,7 +78,7 @@ impl fmt::Display for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-fn invalid<T>(msg: impl Into<String>) -> Result<T> {
+pub(crate) fn invalid<T>(msg: impl Into<String>) -> Result<T> {
     Err(Error::Invalid(msg.into()))
 }
 
@@ -87,6 +89,8 @@ pub struct Project {
     pub id: String,
     /// Issues linked to it that aren't done or canceled.
     pub open: i64,
+    /// Orca's badge colour, for projects synced from Orca.
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -109,6 +113,10 @@ pub struct Summary {
     pub parent: Option<String>,
     /// Has a blocker that isn't done or canceled.
     pub blocked: bool,
+    /// `live` while an Orca worktree is working on it, `archived` once they are all archived.
+    pub orca: Option<String>,
+    /// The pull request Orca linked to its worktree.
+    pub pr: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -123,6 +131,20 @@ pub struct Detail {
     pub children: Vec<Summary>,
     pub blocked_by: Vec<Summary>,
     pub blocking: Vec<Summary>,
+    pub worktrees: Vec<Worktree>,
+}
+
+/// An Orca worktree started for an issue.
+#[derive(Debug, Serialize)]
+pub struct Worktree {
+    /// Orca's `identity.key`.
+    pub worktree: String,
+    /// The project's key, or Orca's project id if Spots no longer has the project.
+    pub project: String,
+    /// Orca's workspace status, as last pushed or seen.
+    pub status: Option<String>,
+    pub pr: Option<i64>,
+    pub archived: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -211,7 +233,7 @@ pub struct Patch {
     pub before: Option<String>,
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -250,7 +272,7 @@ fn parse_id(id: &str) -> Result<(String, i64)> {
         .ok_or_else(|| Error::Invalid(format!("`{id}` is not an issue id like SHO-12")))
 }
 
-fn issue_row(conn: &Connection, id: &str) -> Result<i64> {
+pub(crate) fn issue_row(conn: &Connection, id: &str) -> Result<i64> {
     let (key, number) = parse_id(id)?;
     conn.query_row(
         "select id from issues where key = ?1 and number = ?2",
@@ -276,7 +298,8 @@ fn project_row(conn: &Connection, key: &str) -> Result<(String, String)> {
 
 const PROJECT_SELECT: &str = "select p.key, p.name, p.id,
   (select count(*) from issue_projects ip join issues i on i.id = ip.issue_id
-   where ip.project_id = p.id and i.status not in ('done', 'canceled'))
+   where ip.project_id = p.id and i.status not in ('done', 'canceled')),
+  p.color
 from projects p where p.archived_at is null";
 
 fn project_from(r: &rusqlite::Row) -> rusqlite::Result<Project> {
@@ -285,6 +308,7 @@ fn project_from(r: &rusqlite::Row) -> rusqlite::Result<Project> {
         name: r.get(1)?,
         id: r.get(2)?,
         open: r.get(3)?,
+        color: r.get(4)?,
     })
 }
 
@@ -302,7 +326,7 @@ fn project(conn: &Connection, key: &str) -> Result<Project> {
     )?)
 }
 
-fn valid_key(key: &str) -> Result<String> {
+pub(crate) fn valid_key(key: &str) -> Result<String> {
     let k = key.trim().to_ascii_uppercase();
     let shaped = (2..=10).contains(&k.len())
         && k.starts_with(|c: char| c.is_ascii_uppercase())
@@ -440,7 +464,10 @@ const SUMMARY_SELECT: &str =
    from issue_labels il join labels l on l.id = il.label_id where il.issue_id = i.id),
   (select pi.key || '-' || pi.number from issues pi where pi.id = i.parent_id),
   exists (select 1 from blocks b join issues x on x.id = b.blocker_id
-          where b.blocked_id = i.id and x.status not in ('done', 'canceled'))
+          where b.blocked_id = i.id and x.status not in ('done', 'canceled')),
+  (select case when min(l.archived) = 0 then 'live' when count(*) > 0 then 'archived' end
+   from orca_links l where l.issue_id = i.id),
+  (select max(l.pr_number) from orca_links l where l.issue_id = i.id)
 from issues i";
 
 /// Active work first, then priority (none last), then board position.
@@ -484,6 +511,8 @@ fn summaries_by(
             labels: list(r.get(6)?),
             parent: r.get(7)?,
             blocked: r.get(8)?,
+            orca: r.get(9)?,
+            pr: r.get(10)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -603,7 +632,26 @@ fn detail(conn: &Connection, id: i64) -> Result<Detail> {
             "i.id in (select blocked_id from blocks where blocker_id = ?1)",
             [id],
         )?,
+        worktrees: worktrees(conn, id)?,
     })
+}
+
+fn worktrees(conn: &Connection, id: i64) -> Result<Vec<Worktree>> {
+    let mut stmt = conn.prepare(
+        "select l.worktree_key, coalesce(p.key, l.project_id), l.orca_status, l.pr_number, l.archived
+         from orca_links l left join projects p on p.id = l.project_id
+         where l.issue_id = ?1 order by l.archived, l.rowid",
+    )?;
+    let rows = stmt.query_map([id], |r| {
+        Ok(Worktree {
+            worktree: r.get(0)?,
+            project: r.get(1)?,
+            status: r.get(2)?,
+            pr: r.get(3)?,
+            archived: r.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn show_issue(conn: &Connection, id: &str) -> Result<Detail> {
@@ -708,12 +756,7 @@ pub fn update_issue(conn: &Connection, issue: &str, p: Patch) -> Result<Detail> 
         set("description", d)?;
     }
     if let Some(s) = &p.status {
-        tx.execute(
-            "update issues set status = ?1,
-               completed_at = case when ?1 in ('done', 'canceled') then coalesce(completed_at, ?2) end
-             where id = ?3",
-            params![status(s.trim())?, now(), id],
-        )?;
+        set_status(&tx, id, status(s.trim())?)?;
     }
     if let Some(pr) = &p.priority {
         set("priority", &priority(pr.trim())?)?;
@@ -788,6 +831,17 @@ pub fn update_issue(conn: &Connection, issue: &str, p: Patch) -> Result<Detail> 
     set("updated_at", &now())?;
     tx.commit()?;
     detail(conn, id)
+}
+
+/// Changes an issue's status, stamping completion, if it differs. Callers check the status is valid.
+pub(crate) fn set_status(conn: &Connection, id: i64, status: &str) -> Result<()> {
+    conn.execute(
+        "update issues set status = ?1, updated_at = ?2,
+           completed_at = case when ?1 in ('done', 'canceled') then coalesce(completed_at, ?2) end
+         where id = ?3 and status <> ?1",
+        params![status, now(), id],
+    )?;
+    Ok(())
 }
 
 /// Walks up the parent chain from `start` (inclusive); true if it reaches `target`.

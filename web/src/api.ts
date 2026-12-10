@@ -16,6 +16,9 @@ export interface Summary {
   labels: string[];
   parent: string | null;
   blocked: boolean;
+  /** `live` while an Orca worktree works on it, `archived` once they are all archived. */
+  orca: 'live' | 'archived' | null;
+  pr: number | null;
 }
 
 export interface Detail extends Summary {
@@ -27,6 +30,27 @@ export interface Detail extends Summary {
   children: Summary[];
   blocked_by: Summary[];
   blocking: Summary[];
+  worktrees: Worktree[];
+}
+
+/** An Orca worktree started for an issue. */
+export interface Worktree {
+  worktree: string;
+  /** Project key. */
+  project: string;
+  /** Orca's workspace status: todo, in-progress, in-review, completed, or a custom one. */
+  status: string | null;
+  pr: number | null;
+  archived: boolean;
+}
+
+export interface OrcaState {
+  connected: boolean;
+  /** Why Orca can't be used right now. */
+  problem: string | null;
+  agents: { id: string; name: string; default: boolean }[];
+  /** The last thing Orca refused, e.g. "SHO-12: Orca couldn't start it: …". */
+  failure: string | null;
 }
 
 export interface Project {
@@ -34,6 +58,8 @@ export interface Project {
   name: string;
   id: string;
   open: number;
+  /** Orca's badge colour, for projects synced from Orca. */
+  color: string | null;
 }
 
 export interface Label {
@@ -159,6 +185,11 @@ export const api = {
   unblock: (id: string, by: string) => call<Detail>('DELETE', `/api/issues/${seg(id)}/blocked-by/${seg(by)}`),
 
   projects: () => call<{ projects: Project[] }>('GET', '/api/projects').then((r) => r.projects),
+
+  orca: () => call<OrcaState>('GET', '/api/orca'),
+  /** Queues a worktree and agent in Orca; the issue's `worktrees` show it once Orca is done. */
+  start: (id: string, agent?: string) => call<unknown>('POST', `/api/issues/${seg(id)}/start`, { agent }),
+  activate: (worktree: string) => call<unknown>('POST', `/api/worktrees/${seg(worktree)}/activate`),
   labels: () => call<{ labels: Label[] }>('GET', '/api/labels').then((r) => r.labels),
   views: () => call<{ views: View[] }>('GET', '/api/views').then((r) => r.views),
   saveView: (name: string, f: Filter) => call<View>('PUT', `/api/views/${seg(name)}`, f),

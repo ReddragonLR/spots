@@ -1,9 +1,13 @@
-//! The CLI's side of the HTTP API. Every command except `serve` and `open` is one call.
+//! The CLI's and the Orca bridge's side of the HTTP API.
 
-use std::path::Path;
+use std::{
+    io::{BufRead, BufReader},
+    path::Path,
+};
 
 use serde_json::Value;
 
+#[derive(Clone)]
 pub struct Client {
     base: String,
     token: String,
@@ -33,6 +37,29 @@ impl Client {
             token,
             agent,
         })
+    }
+
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// Calls `on_change` for each event on `/api/events`, until the stream ends or breaks.
+    pub fn listen(&self, on_change: &mut dyn FnMut()) -> Result<(), String> {
+        let res = self
+            .agent
+            .get(format!("{}/api/events", self.base))
+            .header("authorization", format!("Bearer {}", self.token))
+            .call()
+            .map_err(|e| e.to_string())?;
+        if !res.status().is_success() {
+            return Err(format!("events: {}", res.status()));
+        }
+        for line in BufReader::new(res.into_body().into_reader()).lines() {
+            if line.map_err(|e| e.to_string())?.starts_with("data:") {
+                on_change();
+            }
+        }
+        Ok(())
     }
 
     /// Sends one request; the API's `{"error": …}` becomes the Err message.

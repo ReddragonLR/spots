@@ -1,5 +1,6 @@
 mod client;
 mod db;
+mod orca;
 mod output;
 mod server;
 
@@ -7,11 +8,12 @@ use std::{
     error::Error,
     fs, io,
     io::{Read, Write},
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use clap::{Parser, Subcommand};
@@ -50,6 +52,9 @@ struct Cli {
     /// Print JSON instead of TOON
     #[arg(long, global = true)]
     json: bool,
+    /// Orca's CLI, for the bridge, `start`, `current` and `project sync`
+    #[arg(long, env = "SPOTS_ORCA_BIN", default_value = "orca", global = true)]
+    orca_bin: String,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -93,6 +98,18 @@ enum Cmd {
     /// Saved filters
     #[command(subcommand)]
     View(ViewCmd),
+    /// Start an issue in Orca: a new worktree with an agent working on it
+    Start {
+        id: String,
+        /// Agent id from `orca agent installed` [default: Orca's default agent]
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// The issue for the Orca worktree you are in
+    Current,
+    /// Connect the Orca on this machine to a Spots daemon elsewhere (SPOTS_URL).
+    /// Not needed when `spots serve` runs on the same machine as Orca
+    Bridge,
     /// Print the guide for agents working with Spots
     Skill,
 }
@@ -107,6 +124,8 @@ enum ProjectCmd {
         #[arg(long)]
         key: String,
     },
+    /// Bring in Orca's projects now (the daemon also does this every 5 minutes)
+    Sync,
     /// Rename a project or change its key (existing issue ids keep the old key)
     Set {
         key: String,
@@ -208,6 +227,7 @@ enum ViewCmd {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let home = cli.home.clone().unwrap_or_else(default_home);
+    let orca = orca::Orca { bin: cli.orca_bin };
     let result = match cli.cmd {
         Cmd::Serve {
             port,
@@ -221,6 +241,7 @@ fn main() -> ExitCode {
                     SocketAddr::new(bind, port),
                     public_host,
                     cli.token,
+                    orca,
                 ))
             }),
         Cmd::Open => open(&home, &cli.url, cli.token),
@@ -228,10 +249,17 @@ fn main() -> ExitCode {
             print!("{SKILL}");
             Ok(())
         }
-        cmd => call(cmd, &cli.actor)
-            .and_then(|(method, path, body)| {
-                Client::new(&cli.url, cli.token, &home)?.call(method, &path, body.as_ref())
+        Cmd::Bridge => Client::new(&cli.url, cli.token, &home)
+            .map(|api| {
+                eprintln!(
+                    "spots bridge: connecting this machine's Orca to {}",
+                    cli.url
+                );
+                orca::run(api, orca);
             })
+            .map_err(Into::into),
+        cmd => Client::new(&cli.url, cli.token, &home)
+            .and_then(|api| client_command(cmd, &api, &orca, &cli.actor))
             .map(|v| println!("{}", output::render(&v, cli.json)))
             .map_err(Into::into),
     };
@@ -240,6 +268,62 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("error: {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Commands that talk to the daemon. Most are one API call; the Orca ones also run `orca` here.
+fn client_command(cmd: Cmd, api: &Client, orca: &orca::Orca, actor: &str) -> Result<Value, String> {
+    match cmd {
+        Cmd::Start { id, agent } => start(api, &id, agent),
+        Cmd::Current => api.call(
+            "GET",
+            &format!("/api/worktrees/{}", seg(&orca.current()?)),
+            None,
+        ),
+        Cmd::Project(ProjectCmd::Sync) => {
+            orca::tick(api, orca, true)?;
+            api.call("GET", "/api/projects", None)
+        }
+        cmd => {
+            let (method, path, body) = call(cmd, actor)?;
+            api.call(method, &path, body.as_ref())
+        }
+    }
+}
+
+/// Queues the start, then waits for the bridge and Orca to create the worktree.
+fn start(api: &Client, id: &str, agent: Option<String>) -> Result<Value, String> {
+    let path = format!("/api/issues/{}", seg(id));
+    let live = |issue: &Value| {
+        issue["worktrees"]
+            .as_array()
+            .map_or(0, |w| w.iter().filter(|w| w["archived"] == false).count())
+    };
+    let before = live(&api.call("GET", &path, None)?);
+    let queued = api.call(
+        "POST",
+        &format!("{path}/start"),
+        Some(&json!({ "agent": agent })),
+    )?;
+    let id = queued["queued"].as_str().unwrap_or(id).to_owned();
+    // Orca checks out a branch and runs setup hooks before it launches the agent, which can take a while.
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        std::thread::sleep(Duration::from_millis(400));
+        let issue = api.call("GET", &path, None)?;
+        if live(&issue) > before {
+            return Ok(issue);
+        }
+        if let Some(failure) = api.call("GET", "/api/orca", None)?["failure"].as_str()
+            && failure.starts_with(&format!("{id}:"))
+        {
+            return Err(failure.to_owned());
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "Orca hasn't created the worktree for {id} yet; it will show on the board when it does"
+            ));
         }
     }
 }
@@ -359,7 +443,13 @@ fn call(cmd: Cmd, actor: &str) -> Result<Call, String> {
         Cmd::View(ViewCmd::Delete { name }) => {
             ("DELETE", format!("/api/views/{}", seg(&name)), None)
         }
-        Cmd::Serve { .. } | Cmd::Open | Cmd::Skill => unreachable!("handled in main"),
+        Cmd::Serve { .. }
+        | Cmd::Open
+        | Cmd::Skill
+        | Cmd::Bridge
+        | Cmd::Start { .. }
+        | Cmd::Current
+        | Cmd::Project(ProjectCmd::Sync) => unreachable!("handled in main"),
     })
 }
 
@@ -385,6 +475,7 @@ async fn serve(
     addr: SocketAddr,
     public_host: Option<String>,
     token: Option<String>,
+    orca: orca::Orca,
 ) -> Result<(), Box<dyn Error>> {
     fs::DirBuilder::new()
         .recursive(true)
@@ -407,9 +498,25 @@ async fn serve(
         public_host,
         db: Mutex::new(db::open(&home.join("spots.db"))?),
         events: events.clone(),
+        orca: Mutex::default(),
     });
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("spots listening on http://{}", listener.local_addr()?);
+    let local = listener.local_addr()?;
+    println!("spots listening on http://{local}");
+
+    // The built-in Orca bridge talks to this daemon like any client. Without Orca it says so once and idles.
+    let ip = match local.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+        ip => ip,
+    };
+    let api = Client::new(
+        &format!("http://{}", SocketAddr::new(ip, local.port())),
+        Some(state.token.clone()),
+        home,
+    )?;
+    std::thread::spawn(move || orca::run(api, orca));
+
     axum::serve(listener, server::router(state))
         .with_graceful_shutdown(async move {
             tokio::signal::ctrl_c().await.ok();

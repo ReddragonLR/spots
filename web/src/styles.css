@@ -257,6 +257,14 @@ code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: va
 .issue-row .title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .issue-row .btn { flex: none; }
 .meta { margin: 0; font-size: 12.5px; color: var(--chalk-3); }
+.start { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
+.section .start .field { width: auto; margin-top: 0; }
+.start .failure { flex-basis: 100%; color: var(--danger); }
+.btn:disabled { opacity: 0.55; cursor: default; }
+.badge.muted { color: var(--chalk-3); }
+.sidebar .orca-state { margin-top: auto; padding-top: 16px; display: flex; align-items: center; gap: 8px; }
+.orca-state::before { content: ''; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--chalk-3); }
+.orca-state.on::before { background: var(--chalk-2); border-color: var(--chalk-2); }
 
 /* ---------------------------------------------------------------- dialogs */
 dialog {
