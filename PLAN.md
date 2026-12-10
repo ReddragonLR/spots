@@ -223,7 +223,7 @@ Drag and drop is native HTML5, and the command palette is a native `<dialog>` ar
   - Amber always means *you*: your spot, your focus ring, your primary action.
   - Circles are people and agents, each with one fixed colour everywhere. Squares are projects and labels.
   - When someone else changes an issue, its card's spot pulses once. That is the only motion nobody asked for, and it honours reduced motion.
-- **Sidebar.** All issues, My issues, Projects (Orca's projects come in with Orca's colours; their icons are stored but not shown yet), Cross-project (`SPOT`), Saved views, People and agents (who holds how many open issues), and whether Orca is connected (hover for why not).
+- **Sidebar.** All issues, My issues, Projects (Orca's projects come in with the colour picked in Orca; their icons are stored but not shown yet), Cross-project (`SPOT`), Saved views, People and agents (who holds how many open issues), and whether Orca is connected (hover for why not).
 - **Board view.** One column per status, with canceled hidden. Cards show the identifier, title, priority, labels, and assignee, plus *Blocked*, *In Orca* or *Orca archived*, and *PR #n* badges. Dragging a card between columns changes its status, and the bridge pushes that to Orca. Dragging within a column reorders it.
 - **List view.** Compact rows grouped by status, the same as Linear's default.
 - **Issue panel.**
@@ -248,7 +248,7 @@ Drag and drop is native HTML5, and the command palette is a native `<dialog>` ar
 Rounds run every 10 seconds, and 150 ms after any change in Spots (the bridge listens to `/api/events`). `// ponytail: polls every 10 s, plus a nudge on every write; Orca plugin events can replace polling.`
 
 **Inbound (Orca → Spots):**
-- **Projects** upsert by Orca id. Orca owns the name and colour; `badgeColor` is kept only if it is `#hex`, and `repoIcon` only if it is `https:`. A new project's key comes from its name (`shop` → `SHO`, then `SHO2`…), skipping keys ever used for issue ids. Projects that leave Orca are archived, never deleted.
+- **Projects** upsert by Orca id. Orca owns the name and colour. `badgeColor` is kept only if it is `#hex` and not Orca's untouched default grey (`#737373`, which every project has until someone picks a colour; Spots' own colours tell those apart). `repoIcon` is kept only if it is `https:`. A new project's key comes from its name (`shop` → `SHO`, then `SHO2`…), skipping keys ever used for issue ids. Projects that leave Orca are archived, never deleted.
 - **Worktrees.** For each live link:
   - If `workspaceStatus` differs from the recorded `orca_status`, someone changed it in Orca. Spots records it and applies the mapped status. A custom Orca status is only recorded.
   - `linkedPR` (a number, or `{number, …}` in newer Orca) is copied to `pr_number`.
@@ -314,13 +314,13 @@ The `justfile` is the source of truth; `just` lists its recipes:
   - Start in Orca: what the fake was asked for, the panel and card badges, a status push after a drag, and a change made in Orca coming back
 - Each e2e test makes its own project, so the specs run in parallel against one daemon.
 - **`tests/fake-orca`** is a small Node script on `SPOTS_ORCA_BIN`. It answers in Orca 1.4.301's JSON shapes from a state file (`FAKE_ORCA_STATE`) and logs every call. `fake edit` and `fake state` let tests act as someone using Orca. Tests never touch your real Orca.
-- **Real-Orca smoke (manual).** It creates a real worktree and launches an agent, so it is run by hand:
+- **Real-Orca smoke (manual).** It creates a real worktree and launches an agent, so it is run by hand, ideally in a throwaway repo (`git init` with one commit, then `orca repo add --path …`; remove it afterwards with `orca project setup-delete --setup <id> --force`):
   1. `just up`. The sidebar says *Orca connected*, and your Orca projects appear with their colours.
   2. Make an issue in one of them and press **Start in Orca**. A worktree `<id>-<slug>` appears in Orca with the agent working on the brief, and the card moves to In progress.
   3. Drag the card to In review. Orca's workspace board follows within a second.
   4. In the worktree's terminal, `spots current` prints the issue.
   5. Mark the worktree completed in Orca. The card moves to Done within 10 seconds.
-  6. Archive the worktree in Orca. The card shows *Orca archived*.
+  6. Archive or remove the worktree in Orca. The card shows *Orca archived* and keeps its status.
 - **CI** (GitHub Actions, `.github/workflows/ci.yml`): `just lint test`, then `just e2e`.
 
 ## 10. Milestones
@@ -332,7 +332,7 @@ Each milestone ends with something testable.
 | M0 ✅ | **Foundations.** Crate, migrations, `spots serve`, token auth + `spots open`, Host check, empty board shell, justfile, CI. | `just up` serves the shell and the Playwright smoke test passes. |
 | M1 ✅ | **Tracker core (CLI-first).** Manual projects, task CRUD, statuses, priority, labels, assignee, sub-issues, blocking, `next`, FTS, saved views, TOON/`--json`, SKILL.md. | An agent can run the whole loop from the CLI alone. |
 | M2 ✅ | **Board.** Board and list views, issue panel, drag and drop, SSE live updates, keyboard shortcuts + ⌘K, filters and views, all through the swappable `api.ts` data layer (§7). | Playwright suite green; no `fetch`/`EventSource` outside `api.ts`. |
-| M3 | **Orca bridge.** Project sync, `spots start` / Start in Orca, two-way status sync, PR and archive tracking, `spots current`, `spots bridge` remote mode. | Fake-orca e2e green ✅; manual smoke against real Orca (§9) passes. |
+| M3 ✅ | **Orca bridge.** Project sync, `spots start` / Start in Orca, two-way status sync, PR and archive tracking, `spots current`, `spots bridge` remote mode. | Fake-orca e2e green; manual smoke against real Orca (§9) passed on Orca 1.4.301. |
 | M4 | **Ship.** `spots service install`, Dockerfile (Node build → musl Rust build → distroless; `/data` volume), release binaries for macOS and Linux (arm64/x64) + GHCR image, README and EC2 guide (Docker + Caddy TLS, or Tailscale). | Fresh install on macOS and on EC2, following only the README. |
 
 **Later, not in v1:**

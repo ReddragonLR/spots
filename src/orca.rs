@@ -519,6 +519,9 @@ fn worktree(v: &Value) -> Option<Worktree> {
     })
 }
 
+/// Orca's `DEFAULT_REPO_BADGE_COLOR` (src/shared/repository/appearance/repo-badge-color.ts).
+const ORCA_DEFAULT_COLOR: &str = "#737373";
+
 fn project(v: &Value) -> Option<Project> {
     let id = v["id"].as_str()?;
     let name = v["displayName"]
@@ -527,8 +530,11 @@ fn project(v: &Value) -> Option<Project> {
         .filter(|n| !n.is_empty())
         .unwrap_or(id);
     // The board puts these in CSS and img tags, so only plain hex colours and https icons get through.
+    // Orca gives every project the same neutral grey until someone picks a colour; Spots' own
+    // per-project colours tell those apart better.
     let color = v["badgeColor"].as_str().filter(|c| {
         c.len() <= 9
+            && !c.eq_ignore_ascii_case(ORCA_DEFAULT_COLOR)
             && c.strip_prefix('#')
                 .is_some_and(|h| h.chars().all(|c| c.is_ascii_hexdigit()))
     });
@@ -988,6 +994,13 @@ mod tests {
             (p.name.as_str(), p.color, p.icon),
             ("github:me/x", None, None)
         );
+        let colour = |c: &str| {
+            project(&serde_json::json!({ "id": "x", "badgeColor": c }))
+                .unwrap()
+                .color
+        };
+        assert_eq!(colour("#737373"), None, "Orca's untouched default grey");
+        assert_eq!(colour("#22C55E").as_deref(), Some("#22C55E"));
     }
 
     #[test]
