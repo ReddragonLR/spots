@@ -56,6 +56,41 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  # Puts this release in the Homebrew tap, OWNER/homebrew-spots, once Homebrew has installed and tested it.
+  # HOMEBREW_TAP_KEY is the private half of a deploy key that can write to the tap and nothing else.
+  homebrew:
+    needs: release
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ github.repository_owner }}/homebrew-spots
+          ssh-key: ${{ secrets.HOMEBREW_TAP_KEY }}
+          path: tap
+      - name: Write the formula and check it installs
+        run: |
+          gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS --repo "$GITHUB_REPOSITORY"
+          mkdir -p tap/Formula
+          sh .github/formula.sh "${GITHUB_REF_NAME#v}" SHA256SUMS "$GITHUB_REPOSITORY" > tap/Formula/spots.rb
+          brew tap-new --no-git spots/check
+          cp tap/Formula/spots.rb "$(brew --repository spots/check)/Formula/"
+          brew install spots/check/spots
+          brew test spots/check/spots
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_ANALYTICS: 1
+      - name: Publish it
+        working-directory: tap
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Formula/spots.rb
+          git commit -m "spots ${GITHUB_REF_NAME#v}"
+          git push
+
   image:
     runs-on: ubuntu-latest
     steps:

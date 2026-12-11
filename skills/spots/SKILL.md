@@ -7,6 +7,8 @@ description: Pick up, track and report work in Spots, the local task tracker. Us
 
 Spots tracks issues for you and the people and agents you work with. The `spots` CLI talks to a local daemon. Output is TOON (compact, line-per-row) by default; add `--json` when you need to parse it.
 
+If you have Spots's MCP tools (`list_issues`, `next_issue`, `create_issue`, `update_issue` and so on, from the Spots plugin), they do the same as the commands below; use whichever you have. Only the CLI has `spots current`.
+
 Identify yourself once per shell so your work is attributed to you:
 
 ```sh

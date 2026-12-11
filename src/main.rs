@@ -1,5 +1,6 @@
 mod client;
 mod db;
+mod mcp;
 mod orca;
 mod output;
 mod server;
@@ -109,6 +110,8 @@ enum Cmd {
     Bridge,
     /// Print the guide for agents working with Spots
     Skill,
+    /// Serve Spots's tools to Claude Code, Claude Desktop and other MCP clients, over stdio
+    Mcp,
 }
 
 #[derive(Subcommand)]
@@ -267,6 +270,19 @@ fn main() -> ExitCode {
             print!("{SKILL}");
             Ok(())
         }
+        Cmd::Mcp => mcp::serve(|argv| {
+            let call = Cli::try_parse_from(argv).map_err(|e| {
+                let e = e.to_string();
+                e.lines()
+                    .next()
+                    .unwrap_or_default()
+                    .trim_start_matches("error: ")
+                    .to_owned()
+            })?;
+            let api = Client::new(&cli.url, cli.token.clone(), &home)?;
+            client_command(call.cmd, &api, &orca, &cli.actor)
+        })
+        .map_err(Into::into),
         Cmd::Bridge => Client::new(&cli.url, cli.token, &home)
             .map(|api| {
                 eprintln!(
@@ -466,6 +482,7 @@ fn call(cmd: Cmd, actor: &str) -> Result<Call, String> {
         | Cmd::Open
         | Cmd::Skill
         | Cmd::Bridge
+        | Cmd::Mcp
         | Cmd::Start { .. }
         | Cmd::Current
         | Cmd::Project(ProjectCmd::Sync) => unreachable!("handled in main"),

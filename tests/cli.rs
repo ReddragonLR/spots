@@ -1,13 +1,13 @@
 //! Acceptance: people and agents run the whole loop through the real CLI and daemon (M1),
-//! and the Orca bridge works against a fake Orca (M3).
+//! the Orca bridge works against a fake Orca (M3), and Claude works through `spots mcp`.
 
 use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_spots");
 const FAKE_ORCA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-orca");
@@ -469,4 +469,184 @@ fn a_missing_daemon_says_how_to_start_it() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("start it with `spots serve`"));
+}
+
+/// `spots mcp` as Claude Code and Claude Desktop run it: JSON-RPC, one message per line, over stdio.
+struct Mcp {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    id: u64,
+}
+
+impl Mcp {
+    fn start(d: &Daemon) -> Self {
+        let mut child = Command::new(BIN)
+            .arg("mcp")
+            .env("SPOTS_URL", &d.url)
+            .env("SPOTS_TOKEN", TOKEN)
+            .env("SPOTS_ACTOR", "claude")
+            .env("SPOTS_ORCA_BIN", &d.orca)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Mcp {
+            stdin: child.stdin.take(),
+            stdout: BufReader::new(child.stdout.take().unwrap()),
+            child,
+            id: 0,
+        }
+    }
+
+    fn send(&mut self, line: &str) {
+        writeln!(self.stdin.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    fn reply(&mut self) -> Value {
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        let msg = json!({ "jsonrpc": "2.0", "id": self.id, "method": method, "params": params });
+        self.send(&msg.to_string());
+        let reply = self.reply();
+        assert_eq!(reply["id"], self.id, "{reply}");
+        reply
+    }
+
+    /// A tool's text, or Err(text) when the tool reports an error.
+    fn call(&mut self, tool: &str, args: Value) -> Result<String, String> {
+        let reply = self.request("tools/call", json!({ "name": tool, "arguments": args }));
+        let text = reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        match reply["result"]["isError"] == true {
+            true => Err(text),
+            false => Ok(text),
+        }
+    }
+}
+
+#[test]
+fn claude_works_through_the_mcp_server() {
+    let d = Daemon::start("mcp");
+    let mut mcp = Mcp::start(&d);
+
+    // The handshake: the version Claude asks for when we speak it, our newest otherwise.
+    let hello = |version: &str| json!({ "protocolVersion": version, "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } });
+    let init = mcp.request("initialize", hello("2025-06-18"));
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(init["result"]["serverInfo"]["name"], "spots");
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("next_issue")
+    );
+    assert_eq!(
+        mcp.request("initialize", hello("2099-01-01"))["result"]["protocolVersion"],
+        "2025-11-25"
+    );
+    mcp.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#); // no reply
+
+    let tools = mcp.request("tools/list", json!({}))["result"]["tools"].clone();
+    let tool = |name: &str| {
+        tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .cloned()
+    };
+    assert_eq!(
+        tool("list_issues").unwrap()["annotations"]["readOnlyHint"],
+        true
+    );
+    assert_eq!(
+        tool("update_issue").unwrap()["annotations"]["destructiveHint"],
+        true
+    );
+    assert!(
+        tool("delete_issue").is_none(),
+        "deleting stays on the board and the CLI"
+    );
+
+    // The loop, as Claude runs it for someone who never opens the board.
+    mcp.call("create_project", json!({ "name": "Shop", "key": "SHO" }))
+        .unwrap();
+    let created = mcp
+        .call("create_issue", json!({ "title": "-v flag is ignored", "project": ["SHO"], "label": ["bug"], "priority": "high" }))
+        .unwrap();
+    assert!(
+        created.contains("SHO-1") && created.contains("-v flag is ignored"),
+        "{created}"
+    );
+    mcp.call(
+        "create_issue",
+        json!({ "title": "Document the flag", "project": ["SHO"] }),
+    )
+    .unwrap();
+    mcp.call("block_issue", json!({ "id": "SHO-2", "by": "SHO-1" }))
+        .unwrap();
+    let claimed = mcp.call("next_issue", json!({ "claim": true })).unwrap();
+    assert!(
+        claimed.contains("SHO-1") && claimed.contains("in_progress") && claimed.contains("claude"),
+        "{claimed}"
+    );
+    mcp.call("update_issue", json!({ "id": "SHO-1", "status": "in_review", "description": "Fixed: -v now prints the version." })).unwrap();
+    let review = mcp
+        .call("list_issues", json!({ "status": "in_review" }))
+        .unwrap();
+    assert!(
+        review.starts_with("issues[1]") && review.contains("SHO-1"),
+        "{review}"
+    );
+
+    // The same issue, seen through the CLI: made by claude, now in review.
+    let shown: Value = serde_json::from_str(
+        &d.spots("me", &["issue", "show", "SHO-1", "--json"])
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(shown["created_by"], "claude");
+    assert_eq!(shown["status"], "in_review");
+    assert_eq!(shown["description"], "Fixed: -v now prints the version.");
+
+    // Mistakes come back as tool errors for Claude to read, and the server keeps going.
+    assert!(mcp.call("show_issue", json!({ "id": "SHO-404" })).is_err());
+    assert!(
+        mcp.call(
+            "show_issue",
+            json!({ "id": "SHO-1", "url": "http://elsewhere" })
+        )
+        .unwrap_err()
+        .contains("no argument `url`")
+    );
+    assert!(
+        mcp.call("update_issue", json!({ "id": "SHO-1", "description": "-" }))
+            .is_err()
+    );
+    assert_eq!(
+        mcp.request(
+            "tools/call",
+            json!({ "name": "delete_issue", "arguments": { "id": "SHO-1" } })
+        )["error"]["code"],
+        -32602
+    );
+    assert_eq!(
+        mcp.request("resources/list", json!({}))["error"]["code"],
+        -32601
+    );
+    mcp.send("not json");
+    assert_eq!(mcp.reply()["error"]["code"], -32700);
+    assert_eq!(mcp.request("ping", json!({}))["result"], json!({}));
+
+    // Claude closes stdin to stop the server.
+    drop(mcp.stdin.take());
+    assert!(mcp.child.wait().unwrap().success());
 }

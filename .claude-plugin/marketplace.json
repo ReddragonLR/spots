@@ -1,0 +1,14 @@
+{
+  "name": "spots",
+  "description": "The Spots plugin: Spots's tools and skill for Claude",
+  "owner": {
+    "name": "Spots contributors"
+  },
+  "plugins": [
+    {
+      "name": "spots",
+      "source": "./",
+      "description": "Spots, the self-hosted task tracker for you and your coding agents"
+    }
+  ]
+}

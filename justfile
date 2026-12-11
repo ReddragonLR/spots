@@ -40,15 +40,17 @@ seed:
 site:
     python3 -m http.server 8000 --bind 127.0.0.1 --directory docs
 
-# Rust unit tests
+# Rust tests, and the install script and Homebrew formula against a fake release
 test:
     cargo test
+    sh tests/install.sh
 
 # Formatting, lints and type checks
 lint: web-deps
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     npm --prefix web run typecheck
+    shellcheck docs/install.sh .github/formula.sh tests/install.sh
     @! grep -rnE '\b(fetch|EventSource)\b' web/src --exclude=api.ts || (echo 'Only web/src/api.ts may talk to the daemon (PLAN.md §7)'; exit 1)
 
 # Playwright tests against a fresh daemon serving the built board

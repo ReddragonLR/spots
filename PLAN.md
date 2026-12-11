@@ -158,6 +158,7 @@ spots project sync                # bring in Orca's projects now (the daemon als
 spots start ID [--agent claude]   # a worktree with an agent in Orca; waits until Orca has made it
 spots current                     # the issue for the Orca worktree you are in
 spots bridge                      # this machine's Orca, for a Spots daemon at SPOTS_URL elsewhere
+spots mcp                         # Spots's tools over MCP (stdio), for Claude Code, Claude Desktop and other clients
 
 spots service install [--port] [--bind] [--public-host]   # background daemon: launchd or systemd
 spots service uninstall | status
@@ -341,7 +342,9 @@ Each milestone ends with something testable.
 | M1 ✅ | **Tracker core (CLI-first).** Manual projects, task CRUD, statuses, priority, labels, assignee, sub-issues, blocking, `next`, FTS, saved views, TOON/`--json`, SKILL.md. | An agent can run the whole loop from the CLI alone. |
 | M2 ✅ | **Board.** Board and list views, issue panel, drag and drop, SSE live updates, keyboard shortcuts + ⌘K, filters and views, all through the swappable `api.ts` data layer (§7). | Playwright suite green; no `fetch`/`EventSource` outside `api.ts`. |
 | M3 ✅ | **Orca bridge.** Project sync, `spots start` / Start in Orca, two-way status sync, PR and archive tracking, `spots current`, `spots bridge` remote mode. | Fake-orca e2e green; manual smoke against real Orca (§9) passed on Orca 1.4.301. |
-| M4 | **Ship.** `spots service install`, Dockerfile (Node build → musl Rust build → distroless; `/data` volume), release binaries for macOS and Linux (arm64/x64) + GHCR image, README and EC2 guide (Docker + Caddy TLS, or Tailscale). | Fresh install on macOS and on EC2, following only the README. Built and checked locally; waits on a published release. |
+| M4 ✅ | **Ship.** `spots service install`, Dockerfile (Node build → musl Rust build → distroless; `/data` volume), release binaries for macOS and Linux (arm64/x64) + GHCR image, README and EC2 guide (Docker + Caddy TLS, or Tailscale), website on GitHub Pages. | Fresh install on macOS and on EC2, following only the README. v0.1.0 released: binaries checksum and run, the image pulls without login for amd64 and arm64, CI is green, and the website is live. Service install, Docker + Caddy and the systemd unit were checked locally; the README-only fresh installs on a clean Mac and on EC2 have not been run yet. |
+| M5 | **Claude plugin.** `spots mcp`: MCP over stdio, written to the spec with no SDK. Each tool is a CLI command run through the same parser and API call, answers in TOON, and has no delete. `.claude-plugin/` makes the repo its own marketplace; the plugin bundles the skill and the server. README and website sections for Claude Code and Claude Desktop. | MCP round trip through the real server green (`tests/cli.rs`); `claude plugin validate . --strict` passes; manual: installed in Claude Code and in Claude Desktop, an issue created by asking Claude shows on the board. |
+| M6 | **One-line install.** `brew install reddragonlr/spots/spots` on macOS, from a tap (`homebrew-spots`) that the release workflow updates once Homebrew has installed and tested the new formula. `curl -fsSL https://reddragonlr.github.io/spots/install.sh \| sh` for Linux and Macs without Homebrew: it picks the build, checks it against `SHA256SUMS`, and uses sudo only when it has to. No Windows build; WSL or Docker. | `tests/install.sh` green: the script under sh, dash and bash, piped, pinned, and refusing a tampered build, and the formula's URLs and checksums. The release's Homebrew job passes. Manual: both one-liners on a clean Mac and on EC2. |
 
 **Later, not in v1:**
 - **Orca plugin (`spots-orca`).** This needs **no changes to Orca**. Orca ≥ 1.4.276 already provides everything below, checked against Orca's plugin docs.
@@ -378,17 +381,20 @@ spots/
 │   ├── db.rs        migrations, queries, Filter
 │   ├── orca.rs      bridge: project sync, worktree poll, start, status push
 │   ├── service.rs   `spots service`: launchd agent / systemd user unit
+│   ├── mcp.rs       `spots mcp`: the MCP server; its tools are CLI commands
 │   └── output.rs    TOON / JSON rendering
 ├── migrations/0001_init.sql
 ├── tests/cli.rs     acceptance: the whole loop through the real CLI, and the bridge against the fake
 ├── tests/fake-orca  stand-in for Orca's CLI, for tests
+├── tests/install.sh install.sh and the formula against a fake release
 ├── web/             Vite + React board; the repo's only package.json
 │   └── e2e/         Playwright specs
 ├── skills/spots/SKILL.md
+├── .claude-plugin/  plugin.json (skill + `spots mcp`), marketplace.json (this repo is the marketplace), icon
 ├── Dockerfile       board → static musl binary → distroless; data in /data
 ├── compose.yaml     Spots behind Caddy (automatic HTTPS) for a server
-├── docs/            the website: one static page, published by GitHub Pages from main
-├── .github/workflows/  ci.yml, release.yml
+├── docs/            the website (one static page) and install.sh, published by GitHub Pages from main
+├── .github/         workflows/ci.yml, workflows/release.yml; formula.sh writes the Homebrew formula for a release
 ├── justfile
 ├── README.md  PLAN.md  LICENSE
 ```

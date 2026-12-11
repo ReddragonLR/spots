@@ -44,14 +44,45 @@ test('the website shows the board and loads nothing from anywhere else', async (
   expect(outside).toEqual([]);
 });
 
-test('the install script matches the README, and Copy copies it', async ({ page, context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-  const readme = readFileSync(repo('README.md'), 'utf8');
-  const script = readme.split('\n## Install\n')[1].match(/```sh\n([\s\S]*?)\n```/)![1];
+/** The first code block in the README after `heading`. */
+/** The nth code block under a README heading. */
+function readmeBlock(heading: string, n = 0) {
+  const section = readFileSync(repo('README.md'), 'utf8').split(`\n${heading}\n`)[1].split('\n## ')[0];
+  return [...section.matchAll(/```\w*\n([\s\S]*?)\n```/g)][n][1];
+}
 
+test('the install steps match the README, and Copy copies them', async ({ page }) => {
+  // A stand-in clipboard: the real one may be the machine's, shared with whoever is using it.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async (text: string) => void ((window as unknown as { copied: string }).copied = text) },
+    });
+  });
   await serve(page);
-  expect(await page.locator('#install-script').textContent()).toBe(script);
-  await page.getByRole('button', { name: 'Copy' }).click();
+  for (const [id, heading, n] of [
+    ['brew-install', '## Install', 0],
+    ['install-script', '## Install', 1],
+    ['plugin-install', '### Claude Code', 0],
+    ['desktop-config', '### Claude Desktop', 0],
+  ] as const) {
+    expect(await page.locator(`#${id}`).textContent(), id).toBe(readmeBlock(heading, n));
+  }
+
+  const script = readmeBlock('## Install', 1);
+  await page.locator('button[data-copy="install-script"]').click();
   await expect(page.getByRole('status')).toHaveText('Copied');
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(script);
+  expect(await page.evaluate(() => (window as unknown as { copied: string }).copied)).toBe(script);
+
+  // The script that line pipes into sh is this site's own docs/install.sh.
+  expect(script).toContain(`${SITE}install.sh`);
+  const served = await page.evaluate(async () => (await fetch('install.sh')).text());
+  expect(served).toBe(readFileSync(repo('docs/install.sh'), 'utf8'));
+});
+
+test('the website tells people about the Claude plugin, and never mentions Linear', async ({ page }) => {
+  expect(readFileSync(repo('docs/index.html'), 'utf8')).not.toMatch(/linear/i);
+  await serve(page);
+  const claude = page.getByRole('region', { name: 'Or skip the board and ask Claude' });
+  await expect(claude).toContainText('Claude Code');
+  await expect(claude).toContainText('Claude Desktop');
 });

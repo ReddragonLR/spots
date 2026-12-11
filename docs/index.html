@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>Spots: a task board your agents can read</title>
-<meta name="description" content="Spots is an open-source, self-hosted task tracker for you and your coding agents: a Linear-style board for you, a CLI for them, and native Orca integration.">
+<meta name="description" content="Spots is an open-source, self-hosted task tracker for you and your coding agents: a board for you, a CLI for them, a Claude plugin, and native Orca integration.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://reddragonlr.github.io/spots/">
 <meta property="og:title" content="Spots: a task board your agents can read">
@@ -131,11 +131,23 @@ section { padding-block: clamp(4rem, 10vw, 7.5rem) 0; }
 .split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2.5rem; align-items: start; }
 @media (min-width: 900px) {
   .split { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 4rem; }
+  .split.text-first { grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); }
 }
 .split > div > h2 { margin-bottom: 1.25rem; }
 .points { list-style: none; margin: 1.5rem 0 0; padding: 0; display: grid; gap: 1rem; }
 .points li { padding-left: 1.1rem; border-left: 2px solid var(--slate-3); }
 .issue img { width: min(100%, 420px); margin-inline: auto; border: 1px solid var(--slate-3); border-radius: 10px; }
+
+/* An example exchange with Claude: who speaks is marked with their circle, as on the board. */
+.chat { margin: 0; display: grid; gap: 1.5rem; padding: 1.4rem 1.5rem; background: var(--slate-1); border: 1px solid var(--slate-3); border-radius: 10px; }
+.chat figcaption { color: var(--chalk-3); font-size: 0.9rem; }
+.chat .who { display: flex; align-items: center; gap: 0.55em; color: var(--chalk-2); font-size: 0.9rem; }
+.chat p + p { margin-top: 0.4rem; }
+.chat .used { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.setup h3 { margin: 2rem 0 0.25rem; }
+.setup pre { margin-top: 0.5rem; }
+#plugin-install, #brew-install, #install-script { white-space: pre-wrap; overflow-wrap: anywhere; }
+.setup p + pre, .setup pre + p { margin-top: 0.75rem; }
 
 table { border-collapse: collapse; margin-top: 1.5rem; font-size: 0.95rem; width: 100%; }
 caption { text-align: left; color: var(--chalk-2); padding-bottom: 0.6rem; }
@@ -185,7 +197,7 @@ footer nav { display: flex; flex-wrap: wrap; gap: 1.5rem; }
 <main>
   <div class="wrap hero">
     <h1>A task board your agents can read.</h1>
-    <p class="lede">Spots is an open-source, self-hosted task tracker for you and your coding agents. You plan on a Linear-style board. Your agents claim, split and hand back the same issues from the command line. It runs on your own machine and works natively with Orca.</p>
+    <p class="lede">Spots is an open-source, self-hosted task tracker for you and your coding agents. Plan on the board, or ask Claude to do it for you. Your agents claim, split and hand back the same issues from the command line. It runs on your own machine and works natively with Orca.</p>
     <div class="actions">
       <a class="btn primary" href="#install">Install Spots</a>
       <a class="btn" href="https://github.com/ReddragonLR/spots">Source on GitHub</a>
@@ -213,6 +225,58 @@ footer nav { display: flex; flex-wrap: wrap; gap: 1.5rem; }
   SPO-4,Write the EC2 guide,backlog,none,null,SPO,docs,null,false,null,null</code></pre>
     </figure>
   </div>
+
+  <section class="wrap split text-first" aria-labelledby="claude">
+    <div>
+      <h2 id="claude">Or skip the board and ask Claude</h2>
+      <p>Spots has a Claude plugin, so you don't have to open the board to create or update tasks. In Claude Code or Claude Desktop, say what you want in plain words. Claude finds, creates and updates the issues for you, and the board shows each change as it happens.</p>
+      <ul class="points">
+        <li>Claude can list, show, create and update issues, take the next ready one, record blockers, create projects and start work in Orca. It can't delete anything.</li>
+        <li>It works as <code>claude</code>, so you can always see which changes were its.</li>
+      </ul>
+      <div class="setup">
+        <h3>Claude Code</h3>
+        <div class="code-head">
+          <span class="quiet">In a session, or in the Code tab of Claude Desktop</span>
+          <button class="copy" type="button" data-copy="plugin-install" hidden>Copy</button>
+        </div>
+<pre><code id="plugin-install">/plugin install spots --marketplace ReddragonLR/spots</code></pre>
+        <h3>Claude Desktop</h3>
+        <p>In Settings → Developer → Edit Config, add Spots, then quit and reopen Claude:</p>
+<pre><code id="desktop-config">{
+  "mcpServers": {
+    "spots": {
+      "command": "/usr/local/bin/spots",
+      "args": ["mcp"],
+      "env": { "SPOTS_ACTOR": "claude" }
+    }
+  }
+}</code></pre>
+        <p class="quiet">Both run <code>spots mcp</code>, so <a href="#install">install Spots</a> first. With Homebrew on Apple silicon, the command is <code>/opt/homebrew/bin/spots</code>. The <a href="https://github.com/ReddragonLR/spots#use-it-from-claude">README</a> covers older Claude Code versions and a Spots on a server.</p>
+      </div>
+    </div>
+    <figure class="chat">
+      <figcaption>For example</figcaption>
+      <div>
+        <p class="who"><span class="spot you" aria-hidden="true"></span>You</p>
+        <p>Add a task to email a receipt after checkout in shop. It's high priority, and it can't start until the rounding fix is done.</p>
+      </div>
+      <div>
+        <p class="who"><span class="spot claude" aria-hidden="true"></span>Claude</p>
+        <p class="used"><code>create_issue</code> <code>block_issue</code></p>
+        <p>Created SHO-5, Email a receipt after checkout, at high priority. It's blocked by SHO-1, Fix checkout rounding, so it'll be ready once that's done.</p>
+      </div>
+      <div>
+        <p class="who"><span class="spot you" aria-hidden="true"></span>You</p>
+        <p>What's waiting for my review?</p>
+      </div>
+      <div>
+        <p class="who"><span class="spot claude" aria-hidden="true"></span>Claude</p>
+        <p class="used"><code>list_issues</code></p>
+        <p>One issue: SHO-3, Add retry to webhook handler, from codex. Its pull request is #42.</p>
+      </div>
+    </figure>
+  </section>
 
   <section class="wrap split" aria-labelledby="agents">
     <div>
@@ -266,22 +330,18 @@ spots issue update SHO-1 --status in_review -d -</code></pre>
     <ol class="steps">
       <li>
         <div>
-          <h3>Download the binary</h3>
-          <p>For macOS and Linux, on Apple silicon, Intel, x86_64 and arm64.</p>
+          <h3>Install it</h3>
           <div class="code-head">
-            <span class="quiet">Into <code>/usr/local/bin</code>, where agents that Orca launches can find it</span>
+            <span class="quiet">On a Mac, with Homebrew</span>
+            <button class="copy" type="button" data-copy="brew-install" hidden>Copy</button>
+          </div>
+<pre><code id="brew-install">brew install reddragonlr/spots/spots</code></pre>
+          <div class="code-head">
+            <span class="quiet">On Linux, or on a Mac without Homebrew</span>
             <button class="copy" type="button" data-copy="install-script" hidden>Copy</button>
           </div>
-<pre><code id="install-script">case "$(uname -sm)" in
-  "Darwin arm64")  t=aarch64-apple-darwin ;;
-  "Darwin x86_64") t=x86_64-apple-darwin ;;
-  "Linux x86_64")  t=x86_64-unknown-linux-musl ;;
-  "Linux aarch64") t=aarch64-unknown-linux-musl ;;
-esac
-sudo mkdir -p /usr/local/bin
-curl -fsSL "https://github.com/ReddragonLR/spots/releases/latest/download/spots-$t.tar.gz" | sudo tar -xz -C /usr/local/bin
-spots --version</code></pre>
-          <p class="quiet">Each <a href="https://github.com/ReddragonLR/spots/releases/latest">release</a> lists checksums in <code>SHA256SUMS</code>. To build from source, see the <a href="https://github.com/ReddragonLR/spots#install">README</a>.</p>
+<pre><code id="install-script">curl -fsSL https://reddragonlr.github.io/spots/install.sh | sh</code></pre>
+          <p class="quiet">The <a href="install.sh">script</a> picks the build for your machine (Apple silicon, Intel, x86_64 or arm64), checks it against the release's <code>SHA256SUMS</code>, and installs it in <code>/usr/local/bin</code>, where agents that Orca launches can find it. On Windows, run it in WSL. To build from source, see the <a href="https://github.com/ReddragonLR/spots#install">README</a>.</p>
         </div>
       </li>
       <li>
@@ -294,9 +354,9 @@ spots open              <span class="c"># the board in your browser, signed in</
       </li>
       <li>
         <div>
-          <h3>Tell your agents</h3>
+          <h3>Connect Claude and your agents</h3>
+          <p>Add the <a href="#claude">Claude plugin</a> to Claude Code or Claude Desktop. For other agents, put the guide that <code>spots skill</code> prints, or a pointer to it, in their instructions, such as <code>AGENTS.md</code>.</p>
 <pre><code>spots skill</code></pre>
-          <p>Put the guide it prints, or a pointer to it, in your agent's instructions, such as <code>CLAUDE.md</code> or <code>AGENTS.md</code>.</p>
         </div>
       </li>
     </ol>

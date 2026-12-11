@@ -1,0 +1,17 @@
+{
+  "name": "spots",
+  "version": "0.2.0",
+  "description": "Find, create and update Spots issues from Claude: claim the next ready issue, split work into sub-issues, record blockers and hand work back for review.",
+  "author": { "name": "Spots contributors" },
+  "homepage": "https://reddragonlr.github.io/spots/",
+  "repository": "https://github.com/ReddragonLR/spots",
+  "license": "MIT",
+  "keywords": ["tasks", "issues", "orca", "mcp"],
+  "mcpServers": {
+    "spots": {
+      "command": "spots",
+      "args": ["mcp"],
+      "env": { "SPOTS_ACTOR": "claude" }
+    }
+  }
+}

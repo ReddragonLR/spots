@@ -6,24 +6,23 @@ Spots is an open-source, self-hosted task tracker for you and your coding agents
 - **A CLI built for agents.** It answers in [TOON](https://github.com/toon-format/toon), a compact line-per-row format, so agents spend fewer tokens reading lists.
 - **One binary, one SQLite file.** It runs in the background like Orca's own daemon, or in Docker.
 - **Orca, both ways:** projects sync in, Start in Orca launches an agent, and status, PRs and archiving follow.
+- **A Claude plugin.** Claude Code and Claude Desktop can find, create and update issues for you, so you don't have to open the board.
 
 ## Install
 
-macOS and Linux, for Apple silicon, Intel, x86_64 and arm64:
+On a Mac, with [Homebrew](https://brew.sh):
 
 ```sh
-case "$(uname -sm)" in
-  "Darwin arm64")  t=aarch64-apple-darwin ;;
-  "Darwin x86_64") t=x86_64-apple-darwin ;;
-  "Linux x86_64")  t=x86_64-unknown-linux-musl ;;
-  "Linux aarch64") t=aarch64-unknown-linux-musl ;;
-esac
-sudo mkdir -p /usr/local/bin
-curl -fsSL "https://github.com/ReddragonLR/spots/releases/latest/download/spots-$t.tar.gz" | sudo tar -xz -C /usr/local/bin
-spots --version
+brew install reddragonlr/spots/spots
 ```
 
-`/usr/local/bin` is on the default PATH, so agents that Orca launches can run `spots` too. Each release lists checksums in `SHA256SUMS`. If you download the archive with a browser instead, macOS quarantines it; clear that with `xattr -d com.apple.quarantine /usr/local/bin/spots`.
+On Linux, or on a Mac without Homebrew:
+
+```sh
+curl -fsSL https://reddragonlr.github.io/spots/install.sh | sh
+```
+
+The [script](docs/install.sh) downloads the build for your machine (Apple silicon, Intel, x86_64 or arm64) from the latest release and checks it against the release's `SHA256SUMS`. It installs `spots` in `/usr/local/bin`, which is on the default PATH, so agents that Orca launches can run it too, and uses sudo only if it has to. To install somewhere else, set `SPOTS_INSTALL_DIR=~/.local/bin`; for a particular release, set `SPOTS_VERSION=v0.2.0`. On Windows, run it in WSL.
 
 To build from source, you need Rust, Node and [just](https://github.com/casey/just). Run `just build`, and the binary is `target/release/spots`.
 
@@ -56,6 +55,38 @@ issues[3]{id,title,status,priority,assignee,projects,labels,parent,blocked,orca,
 ```
 
 Add `--json` to any command for JSON instead.
+
+## Use it from Claude
+
+With the Spots plugin, Claude finds, creates and updates issues for you, so you can manage tasks by asking instead of opening the board. Install Spots first: the plugin runs `spots mcp`, which serves Spots's tools over MCP.
+
+### Claude Code
+
+```
+/plugin install spots --marketplace ReddragonLR/spots
+```
+
+Claude Code before 2.1.275 needs two steps: `/plugin marketplace add ReddragonLR/spots`, then `/plugin install spots@spots`. The plugin also works in the Code tab of Claude Desktop, and it brings the Spots skill, so agents that Orca launches know the loop.
+
+### Claude Desktop
+
+In Settings → Developer → Edit Config, add Spots to `claude_desktop_config.json`, then quit and reopen Claude:
+
+```json
+{
+  "mcpServers": {
+    "spots": {
+      "command": "/usr/local/bin/spots",
+      "args": ["mcp"],
+      "env": { "SPOTS_ACTOR": "claude" }
+    }
+  }
+}
+```
+
+If the file already lists other servers, add the `spots` entry next to them. If you installed Spots with Homebrew on Apple silicon, the command is `/opt/homebrew/bin/spots`; `which spots` prints the path. For a Spots on a server, add `SPOTS_URL` and `SPOTS_TOKEN` to `env`; that file isn't encrypted, so keep it to yourself.
+
+Then ask, for example, *"Add an urgent task to fix checkout rounding in shop"*, *"What's in review?"* or *"Move SHO-3 to done."* Claude can list, show, create and update issues, take the next ready one, record blockers, create projects and start an issue in Orca. It can't delete anything. It acts as `claude`, so you can see which changes were its. Any other MCP client works the same way: run `spots mcp`.
 
 ## Orca
 
