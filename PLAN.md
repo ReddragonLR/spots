@@ -387,6 +387,7 @@ spots/
 ├── skills/spots/SKILL.md
 ├── Dockerfile       board → static musl binary → distroless; data in /data
 ├── compose.yaml     Spots behind Caddy (automatic HTTPS) for a server
+├── docs/            the website: one static page, published by GitHub Pages from main
 ├── .github/workflows/  ci.yml, release.yml
 ├── justfile
 ├── README.md  PLAN.md  LICENSE

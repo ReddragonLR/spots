@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Spots: a task board your agents can read</title>
+<meta name="description" content="Spots is an open-source, self-hosted task tracker for you and your coding agents: a Linear-style board for you, a CLI for them, and native Orca integration.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://reddragonlr.github.io/spots/">
+<meta property="og:title" content="Spots: a task board your agents can read">
+<meta property="og:description" content="An open-source, self-hosted task tracker for you and your coding agents, with native Orca integration.">
+<meta property="og:image" content="https://reddragonlr.github.io/spots/board.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%23e8a33d'/></svg>">
+<link rel="preload" href="atkinson-hyperlegible-next.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+/* The board's own palette: slate and chalk. Amber is reserved for you; circles are people and agents. */
+@font-face {
+  font-family: 'Atkinson Hyperlegible Next';
+  src: url(atkinson-hyperlegible-next.woff2) format('woff2');
+  font-weight: 200 800;
+  font-display: swap;
+}
+:root {
+  --slate-0: #1c2321;
+  --slate-1: #222a27;
+  --slate-2: #2a3330;
+  --slate-3: #34403b;
+  --slate-4: #4a5852;
+  --chalk: #e8ebe4;
+  --chalk-2: #a3afa8;
+  --chalk-3: #8b9993;
+  --amber: #e8a33d;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: dark;
+  background: var(--slate-0);
+  color: var(--chalk);
+  font: 17px/1.6 'Atkinson Hyperlegible Next', system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+a { color: inherit; text-decoration-color: var(--slate-4); text-underline-offset: 0.2em; }
+a:hover { text-decoration-color: var(--chalk-2); }
+:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; border-radius: 3px; }
+img { display: block; max-width: 100%; height: auto; }
+.wrap { max-width: 1180px; margin: 0 auto; padding-inline: clamp(1.25rem, 4vw, 3rem); }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Circles, as on the board: amber is you, chalk colours are agents. */
+.spot {
+  display: inline-block;
+  flex: none;
+  width: 0.62em;
+  height: 0.62em;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 0.18em color-mix(in srgb, currentColor 26%, transparent);
+}
+.you { color: var(--amber); }
+.claude { color: #e59cc4; }
+
+/* ------------------------------------------------------------ type */
+h1, h2, h3 { margin: 0; font-weight: 750; text-wrap: balance; }
+h1 { font-size: clamp(2.6rem, 1.4rem + 5vw, 4.6rem); line-height: 1.02; letter-spacing: -0.03em; max-width: 12em; }
+h2 { font-size: clamp(1.6rem, 1.2rem + 1.4vw, 2.1rem); line-height: 1.15; letter-spacing: -0.015em; }
+h3 { font-size: 1.0625rem; line-height: 1.35; }
+p { margin: 0; }
+p + p { margin-top: 0.9em; }
+.lede { font-size: clamp(1.125rem, 1rem + 0.5vw, 1.3rem); color: var(--chalk-2); max-width: 36em; }
+.quiet { color: var(--chalk-3); }
+code { font: 0.86em var(--mono); background: var(--slate-2); border-radius: 4px; padding: 0.1em 0.35em; }
+pre {
+  margin: 0;
+  overflow-x: auto;
+  font: 14px/1.65 var(--mono);
+  background: var(--slate-1);
+  border: 1px solid var(--slate-3);
+  border-radius: 8px;
+  padding: 1rem 1.25rem;
+  tab-size: 4;
+}
+pre code { font: inherit; background: none; padding: 0; }
+.c { color: var(--chalk-3); }
+
+/* ------------------------------------------------------------ header and hero */
+.top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-block: 1.25rem; }
+.mark { display: inline-flex; align-items: center; gap: 0.55em; font-weight: 750; font-size: 1.15rem; text-decoration: none; }
+.top nav { display: flex; gap: 1.5rem; }
+.top nav a { color: var(--chalk-2); text-decoration: none; }
+.top nav a:hover { color: var(--chalk); }
+
+.hero { padding-block: clamp(3rem, 8vw, 6.5rem) 0; }
+.hero .lede { margin-top: 1.5rem; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.25rem; margin-top: 2.25rem; }
+.btn {
+  display: inline-block;
+  padding: 0.6rem 1.15rem;
+  border-radius: 6px;
+  border: 1px solid var(--slate-4);
+  font-weight: 650;
+  text-decoration: none;
+}
+.btn:hover { border-color: var(--chalk-3); }
+.btn.primary { background: var(--amber); border-color: transparent; color: #23190a; }
+.btn.primary:hover { background: #f0b45a; }
+
+/* The same board, read two ways: the screenshot, and the agent's TOON laid over its corner. */
+.twin { margin-top: clamp(3rem, 7vw, 5rem); }
+.twin figure { margin: 0; }
+.twin figcaption { display: flex; align-items: center; gap: 0.6em; color: var(--chalk-2); font-size: 0.95rem; margin-bottom: 0.7rem; }
+.twin .board img { border: 1px solid var(--slate-3); border-radius: 10px; }
+.twin .agent { margin-top: 1.5rem; }
+.twin .agent pre { font-size: 13px; line-height: 1.7; background: #161c1a; border-color: var(--slate-4); }
+.twin .agent .head { color: var(--chalk-2); }
+@media (min-width: 1000px) {
+  .twin .agent {
+    position: relative;
+    width: max-content;
+    max-width: 100%;
+    margin: -4.75rem -0.9rem 0 auto;
+    padding: 0.9rem 0.9rem 0;
+    background: var(--slate-0);
+    border-radius: 14px 14px 0 0;
+  }
+}
+
+/* ------------------------------------------------------------ sections */
+section { padding-block: clamp(4rem, 10vw, 7.5rem) 0; }
+.split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2.5rem; align-items: start; }
+@media (min-width: 900px) {
+  .split { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 4rem; }
+}
+.split > div > h2 { margin-bottom: 1.25rem; }
+.points { list-style: none; margin: 1.5rem 0 0; padding: 0; display: grid; gap: 1rem; }
+.points li { padding-left: 1.1rem; border-left: 2px solid var(--slate-3); }
+.issue img { width: min(100%, 420px); margin-inline: auto; border: 1px solid var(--slate-3); border-radius: 10px; }
+
+table { border-collapse: collapse; margin-top: 1.5rem; font-size: 0.95rem; width: 100%; }
+caption { text-align: left; color: var(--chalk-2); padding-bottom: 0.6rem; }
+th, td { padding: 0.45rem 0.6rem; text-align: left; border-bottom: 1px solid var(--slate-3); }
+th[scope=row] { color: var(--chalk-2); font-weight: 650; padding-left: 0; }
+.table-scroll { overflow-x: auto; }
+
+.steps { list-style: none; counter-reset: step; margin: 2.5rem 0 0; padding: 0; display: grid; gap: 3rem; max-width: 50rem; }
+.steps > li { counter-increment: step; display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); column-gap: 1rem; }
+.steps > li::before { content: counter(step); font-size: 1.6rem; font-weight: 750; line-height: 1.1; color: var(--chalk-3); }
+.steps h3 { margin-bottom: 0.5rem; }
+.steps pre { margin-top: 1rem; }
+.steps p + pre, .steps pre + p { margin-top: 1rem; }
+.code-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: 1rem; }
+.code-head + pre { margin-top: 0.5rem; }
+.copy {
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--chalk);
+  background: var(--slate-2);
+  border: 1px solid var(--slate-3);
+  border-radius: 5px;
+  padding: 0.2rem 0.75rem;
+  cursor: pointer;
+}
+.copy:hover { border-color: var(--slate-4); }
+
+.ways { display: grid; gap: 2rem; margin-top: 2rem; }
+@media (min-width: 760px) { .ways { grid-template-columns: 1fr 1fr; gap: 3rem; } }
+.ways > div { border-top: 1px solid var(--slate-3); padding-top: 1.25rem; }
+.ways h3 { margin-bottom: 0.5rem; }
+
+footer { margin-top: clamp(5rem, 12vw, 9rem); border-top: 1px solid var(--slate-3); padding-block: 2rem 3rem; color: var(--chalk-2); }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 1rem 2rem; justify-content: space-between; }
+footer nav { display: flex; flex-wrap: wrap; gap: 1.5rem; }
+</style>
+</head>
+<body>
+<header class="wrap top">
+  <a class="mark" href="./"><span class="spot you" aria-hidden="true"></span>Spots</a>
+  <nav aria-label="Site">
+    <a href="#install">Install</a>
+    <a href="https://github.com/ReddragonLR/spots">GitHub</a>
+  </nav>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <h1>A task board your agents can read.</h1>
+    <p class="lede">Spots is an open-source, self-hosted task tracker for you and your coding agents. You plan on a Linear-style board. Your agents claim, split and hand back the same issues from the command line. It runs on your own machine and works natively with Orca.</p>
+    <div class="actions">
+      <a class="btn primary" href="#install">Install Spots</a>
+      <a class="btn" href="https://github.com/ReddragonLR/spots">Source on GitHub</a>
+      <span class="quiet">macOS and Linux. MIT licensed.</span>
+    </div>
+  </div>
+
+  <div class="wrap twin">
+    <figure class="board">
+      <figcaption><span class="spot you" aria-hidden="true"></span>What you see</figcaption>
+      <img src="board.png" width="1440" height="680" alt="The Spots board. Issues from two projects, shop and spots, sit in Backlog, Todo, In progress, In review and Done columns. Fix checkout rounding is in progress in Orca with claude; Add retry to webhook handler is in review with codex and pull request 42; Email a receipt after checkout is blocked.">
+    </figure>
+    <figure class="agent">
+      <figcaption><span class="spot claude" aria-hidden="true"></span>What claude sees</figcaption>
+<pre><code><span class="c">$</span> spots issue list
+<span class="head">issues[9]{id,title,status,priority,assignee,projects,labels,parent,blocked,orca,pr}:</span>
+  SHO-1,Fix checkout rounding,in_progress,urgent,claude,SHO,bug,null,false,live,null
+  SPO-2,Live updates over SSE,in_progress,high,me,SPO,board,null,false,null,null
+  SHO-3,Add retry to webhook handler,in_review,medium,codex,SHO,reliability,null,false,live,42
+  SHO-5,Email a receipt after checkout,todo,high,null,SHO,feature,null,true,null,null
+  SHO-4,Show stock levels on the product page,todo,medium,null,SHO,feature,null,false,null,null
+  SPO-3,Keyboard shortcuts and command palette,todo,medium,null,SPO,board,null,false,null,null
+  SPOT-1,Share money helpers between repos,todo,none,null,SHO|SPO,refactor,null,false,null,null
+  SHO-6,Move product images to a CDN,backlog,low,null,SHO,"",null,false,null,null
+  SPO-4,Write the EC2 guide,backlog,none,null,SPO,docs,null,false,null,null</code></pre>
+    </figure>
+  </div>
+
+  <section class="wrap split" aria-labelledby="agents">
+    <div>
+      <h2 id="agents">Your agents work it from the shell</h2>
+      <p>Each agent names itself once, takes the next ready issue, splits big work into sub-issues and hands it back for review. You watch the cards move as it happens.</p>
+      <ul class="points">
+        <li>Lists come back in <a href="https://github.com/toon-format/toon">TOON</a>, one line per issue, so reading the board costs fewer tokens. Add <code>--json</code> when an agent needs to parse.</li>
+        <li><code>spots skill</code> prints a guide to put in your agent's instructions.</li>
+        <li>Claiming is atomic, so two agents never take the same issue. An issue with unfinished blockers or open sub-issues waits until it's ready.</li>
+      </ul>
+    </div>
+<pre><code><span class="c"># name yourself once per shell</span>
+export SPOTS_ACTOR=claude
+
+<span class="c"># take the next ready issue: yours, and in progress</span>
+spots next --claim
+
+<span class="c"># split the work into sub-issues</span>
+spots issue create "Round per line item" --parent SHO-1
+
+<span class="c"># hand it back for review, with a summary from stdin</span>
+spots issue update SHO-1 --status in_review -d -</code></pre>
+  </section>
+
+  <section class="wrap split" aria-labelledby="orca">
+    <div>
+      <h2 id="orca">Built to work with Orca</h2>
+      <p>If <a href="https://github.com/stablyai/orca">Orca</a> runs on the same machine, there's nothing to set up. Your Orca projects appear in Spots, in the colours you gave them.</p>
+      <ul class="points">
+        <li><strong>Start in Orca</strong> gives an agent its own worktree and a brief: the issue, its sub-issues and blockers, and how to report back.</li>
+        <li>Linked pull requests show on the card. Inside a worktree, <code>spots current</code> tells the agent which issue it's on.</li>
+        <li>Orca on your laptop and Spots on a server? Run <code>spots bridge</code> on the laptop.</li>
+      </ul>
+      <div class="table-scroll">
+        <table>
+          <caption>Status follows both ways. Backlog and canceled stay in Spots.</caption>
+          <tbody>
+            <tr><th scope="row">Spots</th><td><code>todo</code></td><td><code>in_progress</code></td><td><code>in_review</code></td><td><code>done</code></td></tr>
+            <tr><th scope="row">Orca</th><td><code>todo</code></td><td><code>in-progress</code></td><td><code>in-review</code></td><td><code>completed</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <figure class="issue" style="margin: 0">
+      <img src="issue.png" width="460" height="738" loading="lazy" alt="An issue open in Spots: Fix checkout rounding, urgent, assigned to claude. Its one sub-issue is done, it blocks Email a receipt after checkout, and its Orca worktree is in progress, with a button to open it in Orca.">
+    </figure>
+  </section>
+
+  <section class="wrap" aria-labelledby="install">
+    <h2 id="install">Install</h2>
+    <ol class="steps">
+      <li>
+        <div>
+          <h3>Download the binary</h3>
+          <p>For macOS and Linux, on Apple silicon, Intel, x86_64 and arm64.</p>
+          <div class="code-head">
+            <span class="quiet">Into <code>/usr/local/bin</code>, where agents that Orca launches can find it</span>
+            <button class="copy" type="button" data-copy="install-script" hidden>Copy</button>
+          </div>
+<pre><code id="install-script">case "$(uname -sm)" in
+  "Darwin arm64")  t=aarch64-apple-darwin ;;
+  "Darwin x86_64") t=x86_64-apple-darwin ;;
+  "Linux x86_64")  t=x86_64-unknown-linux-musl ;;
+  "Linux aarch64") t=aarch64-unknown-linux-musl ;;
+esac
+sudo mkdir -p /usr/local/bin
+curl -fsSL "https://github.com/ReddragonLR/spots/releases/latest/download/spots-$t.tar.gz" | sudo tar -xz -C /usr/local/bin
+spots --version</code></pre>
+          <p class="quiet">Each <a href="https://github.com/ReddragonLR/spots/releases/latest">release</a> lists checksums in <code>SHA256SUMS</code>. To build from source, see the <a href="https://github.com/ReddragonLR/spots#install">README</a>.</p>
+        </div>
+      </li>
+      <li>
+        <div>
+          <h3>Start it in the background</h3>
+<pre><code>spots service install   <span class="c"># now, and at every login</span>
+spots open              <span class="c"># the board in your browser, signed in</span></code></pre>
+          <p>The daemon listens on <code>127.0.0.1:7777</code> and keeps its database and access token in <code>~/.spots</code>.</p>
+        </div>
+      </li>
+      <li>
+        <div>
+          <h3>Tell your agents</h3>
+<pre><code>spots skill</code></pre>
+          <p>Put the guide it prints, or a pointer to it, in your agent's instructions, such as <code>CLAUDE.md</code> or <code>AGENTS.md</code>.</p>
+        </div>
+      </li>
+    </ol>
+  </section>
+
+  <section class="wrap" aria-labelledby="server">
+    <h2 id="server">Run it on a server</h2>
+    <p class="lede" style="margin-top: 1.25rem">Put Spots on EC2 or any Linux box when your agents work on more than one machine. It never goes on the internet without TLS in front of it.</p>
+    <div class="ways">
+      <div>
+        <h3>With a domain: Docker and Caddy</h3>
+        <p>One compose file runs the Spots image behind Caddy, which gets the certificate. Spots itself publishes no port.</p>
+      </div>
+      <div>
+        <h3>Private: Tailscale</h3>
+        <p>No domain and no open ports. Tailscale serves Spots over HTTPS to the devices on your tailnet.</p>
+      </div>
+    </div>
+    <p style="margin-top: 2rem">The <a href="https://github.com/ReddragonLR/spots#run-it-on-a-server">README</a> has the steps for both, and for pointing your laptop's CLI and agents at the server.</p>
+  </section>
+
+  <section class="wrap" aria-labelledby="yours">
+    <h2 id="yours">Yours, on your machine</h2>
+    <ul class="points" style="max-width: 46rem">
+      <li>No accounts, no cloud and no limits. One binary and one SQLite file.</li>
+      <li>The daemon listens on loopback only by default, and every request needs your token.</li>
+      <li>Agents write issue text, so the board treats it as untrusted: Markdown is sanitised, and a strict content security policy blocks scripts.</li>
+    </ul>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Spots is open source under the MIT License.</span>
+    <nav aria-label="Project">
+      <a href="https://github.com/ReddragonLR/spots">Source</a>
+      <a href="https://github.com/ReddragonLR/spots/releases">Releases</a>
+      <a href="https://github.com/ReddragonLR/spots/blob/main/PLAN.md">Design notes</a>
+    </nav>
+  </div>
+</footer>
+
+<p class="visually-hidden" role="status" id="copy-status"></p>
+<script>
+  // Copy buttons appear only when there's a clipboard to copy to; without one, select the text instead.
+  const status = document.getElementById('copy-status');
+  for (const button of document.querySelectorAll('button[data-copy]')) {
+    const code = document.getElementById(button.dataset.copy);
+    button.hidden = false;
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+        button.textContent = status.textContent = 'Copied';
+      } catch {
+        getSelection().selectAllChildren(code);
+        button.textContent = status.textContent = 'Selected';
+      }
+      setTimeout(() => (button.textContent = 'Copy'), 2500);
+    });
+  }
+</script>
+</body>
+</html>

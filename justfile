@@ -36,6 +36,10 @@ seed:
     s view save "Board work" --label board
     echo "seeded: http://localhost:5173/auth?token=dev-token"
 
+# Preview the website (docs/, published by GitHub Pages) at http://127.0.0.1:8000
+site:
+    python3 -m http.server 8000 --bind 127.0.0.1 --directory docs
+
 # Rust unit tests
 test:
     cargo test
