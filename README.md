@@ -1,6 +1,6 @@
 # Spots
 
-Spots is an open-source, self-hosted task tracker for you and your coding agents, and it integrates natively with [Orca](https://github.com/stablyai/orca). Your Orca projects become Spots projects. You track tasks against them, or across several at once, on a Linear-style board. Starting a task in Orca gives an agent its own worktree, and status follows both ways between the two boards. There are no limits, no accounts and no cloud. See it at [reddragonlr.github.io/spots](https://reddragonlr.github.io/spots/).
+Spots is an open-source, self-hosted task tracker for you and your coding agents, and it integrates natively with [Orca](https://github.com/stablyai/orca). Your Orca projects become Spots projects. You track tasks against them, or across several at once, on a live board in your browser. Starting a task in Orca gives an agent its own worktree, and status follows both ways between the two boards. There are no limits, no accounts and no cloud. See it at [reddragonlr.github.io/spots](https://reddragonlr.github.io/spots/).
 
 - **A board** with drag and drop, an issue panel, search, saved views, keyboard shortcuts and ⌘K, live as agents work.
 - **A CLI built for agents.** It answers in [TOON](https://github.com/toon-format/toon), a compact line-per-row format, so agents spend fewer tokens reading lists.

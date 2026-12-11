@@ -79,8 +79,8 @@ test('the install steps match the README, and Copy copies them', async ({ page }
   expect(served).toBe(readFileSync(repo('docs/install.sh'), 'utf8'));
 });
 
-test('the website tells people about the Claude plugin, and never mentions Linear', async ({ page }) => {
-  expect(readFileSync(repo('docs/index.html'), 'utf8')).not.toMatch(/linear/i);
+test('the website tells people about the Claude plugin, and neither it nor the README mentions Linear', async ({ page }) => {
+  for (const file of ['docs/index.html', 'README.md']) expect(readFileSync(repo(file), 'utf8'), file).not.toMatch(/linear/i);
   await serve(page);
   const claude = page.getByRole('region', { name: 'Or skip the board and ask Claude' });
   await expect(claude).toContainText('Claude Code');
